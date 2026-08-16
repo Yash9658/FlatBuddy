@@ -53,17 +53,28 @@ npm install
 
 ### 2. Configure environment files
 
-Create:
+Create local environment files:
 
 - `client/.env`
 - `server/.env`
 
-Use the examples in:
+These files are ignored by Git and should contain your local configuration and secrets.
 
-- `client/.env.example`
-- `server/.env.example`
+For the backend, Prisma requires both `DATABASE_URL` and `DIRECT_URL`.
+
+Example local PostgreSQL setup for `server/.env`:
+
+```env
+DATABASE_URL="postgresql://postgres:postgres@localhost:5432/flatbuddy?schema=public"
+DIRECT_URL="postgresql://postgres:postgres@localhost:5432/flatbuddy?schema=public"
+```
+
+For local development, `DIRECT_URL` can usually be the same as `DATABASE_URL`.
+Do not commit real production database URLs or secrets.
 
 ### 3. Run database migrations
+
+Make sure PostgreSQL is running and `server/.env` contains both `DATABASE_URL` and `DIRECT_URL`.
 
 ```bash
 npm run db:migrate
