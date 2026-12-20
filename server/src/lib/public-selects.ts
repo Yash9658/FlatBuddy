@@ -14,6 +14,14 @@ export const publicProfileSelect = {
   targetCity: true,
 } as const;
 
+export const publicUserSummarySelect = {
+  id: true,
+  role: true,
+  profile: {
+    select: publicProfileSelect,
+  },
+} as const;
+
 export const publicTenantSelect = {
   id: true,
   role: true,
@@ -38,6 +46,7 @@ export const publicPropertyOwnerSelect = {
     select: {
       plan: true,
       status: true,
+      currentPeriodEnd: true,
     },
   },
 } as const;

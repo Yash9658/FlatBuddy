@@ -18,6 +18,43 @@ export type FoodPreference = "VEGETARIAN" | "NON_VEGETARIAN" | "EGGETARIAN" | "F
 export type SmokingPreference = "NO" | "OCCASIONAL" | "YES" | "FLEXIBLE";
 export type DrinkingPreference = "NO" | "OCCASIONAL" | "YES" | "FLEXIBLE";
 
+export type MatchDealbreaker =
+  | "BUDGET_OVERLAP"
+  | "NO_SMOKING"
+  | "SAME_FOOD"
+  | "NO_DRINKING"
+  | "PETS_REQUIRED"
+  | "SAME_GENDER";
+
+export type FitTier = "EXACT_FIT" | "GOOD_FIT" | "HAS_TRADEOFFS";
+
+export type MatchSortOption = "best_fit" | "budget_overlap" | "move_in" | "recent";
+
+export type MatchReason = {
+  category:
+    | "budget"
+    | "location"
+    | "lifestyle"
+    | "schedule"
+    | "interests"
+    | "languages"
+    | "shared_property";
+  label: string;
+  severity?: "minor" | "major";
+};
+
+export type BudgetOverlapRange = {
+  min: number;
+  max: number;
+  ratio: number;
+};
+
+export type SharedPropertySummary = {
+  id: string;
+  title: string;
+  areaName: string;
+};
+
 export type City = {
   id?: string;
   name: string;
@@ -68,11 +105,12 @@ export type Preference = {
   languagePreferences?: string[];
   interests?: string[];
   occupationPreference?: OccupationType | null;
+  dealbreakers?: MatchDealbreaker[];
 };
 
 export type AuthUser = {
   id: string;
-  email: string;
+  email?: string;
   role: UserRole;
   authProvider?: string;
   isEmailVerified?: boolean;
@@ -264,17 +302,31 @@ export type PropertyDetail = {
 };
 
 export type MatchItem = {
-  compatibilityScore: number;
-  insights?: string[];
+  fitTier: FitTier;
+  aligned: MatchReason[];
+  tradeoffs: MatchReason[];
+  budgetOverlapRange: BudgetOverlapRange | null;
+  moveInGapDays: number | null;
+  sameArea: boolean;
+  sharedSavedPropertyCount: number;
+  sharedSavedProperties: SharedPropertySummary[];
   user: AuthUser;
 };
 
 export type TenantProfileDetail = {
   user: AuthUser;
-  compatibilityScore: number;
+  fitTier: FitTier;
+  isEligible: boolean;
+  blockedReasons: string[];
+  aligned: MatchReason[];
+  tradeoffs: MatchReason[];
+  budgetOverlapRange: BudgetOverlapRange | null;
   sharedInterests: string[];
-  insights: string[];
+  sharedLanguages: string[];
   moveInGapDays: number | null;
+  sameArea: boolean;
+  sharedSavedPropertyCount: number;
+  sharedSavedProperties: SharedPropertySummary[];
   sharedGroups: Array<{
     id: string;
     name: string;
@@ -420,7 +472,7 @@ export type MatchProfile = {
   moveIn: string;
   lifestyle: string[];
   interests: string[];
-  compatibility: number;
+  fitTier: FitTier;
 };
 
 export type PropertyCardItem = {

@@ -12,6 +12,7 @@ import {
   VerificationStatus,
 } from "@prisma/client";
 import { citySeeds } from "../src/data/cities.js";
+import { buildConnectionPairKey } from "../src/utils/pair-key.js";
 import { seedPreviewMarketplaceActivity } from "./preview-seed.js";
 
 const prisma = new PrismaClient();
@@ -19,6 +20,13 @@ const prisma = new PrismaClient();
 const demoPassword = "FlatBuddy123!";
 const shouldSeedDemoData = process.env.SEED_DEMO_DATA === "true";
 const shouldSeedPreviewActivity = process.env.SEED_PREVIEW_ACTIVITY === "true";
+
+function daysFromNow(days: number) {
+  const date = new Date();
+  date.setUTCHours(10, 0, 0, 0);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date;
+}
 
 const demoUsers = [
   {
@@ -31,7 +39,7 @@ const demoUsers = [
     preferredArea: "HSR Layout",
     budgetMin: 12000,
     budgetMax: 16000,
-    moveInDate: new Date("2026-04-15"),
+    moveInDate: daysFromNow(18),
     bio: "Backend engineer looking for a clean and calm shared flat close to office commute.",
     interests: ["Cricket", "Startup podcasts", "Weekend cafes"],
     foodPreference: FoodPreference.VEGETARIAN,
@@ -51,7 +59,7 @@ const demoUsers = [
     preferredArea: "Kothrud",
     budgetMin: 9000,
     budgetMax: 13000,
-    moveInDate: new Date("2026-04-20"),
+    moveInDate: daysFromNow(24),
     bio: "MBA student hoping to find a reliable female flatmate and a budget-safe setup.",
     interests: ["Reading", "Gym", "Movie nights"],
     foodPreference: FoodPreference.FLEXIBLE,
@@ -71,7 +79,7 @@ const demoUsers = [
     preferredArea: "Dwarka",
     budgetMin: 11000,
     budgetMax: 14500,
-    moveInDate: new Date("2026-04-12"),
+    moveInDate: daysFromNow(14),
     bio: "Data analyst open to a social but respectful home near metro connectivity.",
     interests: ["Music", "Football", "Street food"],
     foodPreference: FoodPreference.NON_VEGETARIAN,
@@ -91,7 +99,7 @@ const demoUsers = [
     preferredArea: "Koramangala",
     budgetMin: 0,
     budgetMax: 0,
-    moveInDate: new Date("2026-04-01"),
+    moveInDate: daysFromNow(7),
     bio: "Independent owner listing professionally managed co-living friendly apartments.",
     interests: ["Real estate", "Design", "Host management"],
     foodPreference: FoodPreference.FLEXIBLE,
@@ -111,7 +119,7 @@ const demoUsers = [
     preferredArea: "Koramangala",
     budgetMin: 0,
     budgetMax: 0,
-    moveInDate: new Date("2026-04-01"),
+    moveInDate: daysFromNow(7),
     bio: "Platform moderation and trust operations owner.",
     interests: ["Safety", "Operations", "Analytics"],
     foodPreference: FoodPreference.FLEXIBLE,
@@ -300,7 +308,7 @@ async function seedSubscriptions() {
       stripeCustomerId: null,
       stripeSubscriptionId: "manual_demo_tenant_flatbuddy",
       stripePriceId: null,
-      currentPeriodEnd: new Date("2026-05-01T00:00:00.000Z"),
+      currentPeriodEnd: daysFromNow(365),
       cancelAtPeriodEnd: false,
       canceledAt: null,
     },
@@ -311,7 +319,7 @@ async function seedSubscriptions() {
       stripeCustomerId: null,
       stripeSubscriptionId: "manual_demo_tenant_flatbuddy",
       stripePriceId: null,
-      currentPeriodEnd: new Date("2026-05-01T00:00:00.000Z"),
+      currentPeriodEnd: daysFromNow(365),
       cancelAtPeriodEnd: false,
     },
   });
@@ -324,7 +332,7 @@ async function seedSubscriptions() {
       stripeCustomerId: null,
       stripeSubscriptionId: "manual_demo_landlord_flatbuddy",
       stripePriceId: null,
-      currentPeriodEnd: new Date("2026-05-01T00:00:00.000Z"),
+      currentPeriodEnd: daysFromNow(365),
       cancelAtPeriodEnd: false,
       canceledAt: null,
     },
@@ -335,7 +343,7 @@ async function seedSubscriptions() {
       stripeCustomerId: null,
       stripeSubscriptionId: "manual_demo_landlord_flatbuddy",
       stripePriceId: null,
-      currentPeriodEnd: new Date("2026-05-01T00:00:00.000Z"),
+      currentPeriodEnd: daysFromNow(365),
       cancelAtPeriodEnd: false,
     },
   });
@@ -355,7 +363,7 @@ async function seedVerificationRequests() {
     where: { id: landlord.id },
     data: {
       landlordVerificationStatus: VerificationStatus.PENDING,
-      landlordVerificationRequestedAt: new Date("2026-04-01T10:00:00.000Z"),
+      landlordVerificationRequestedAt: daysFromNow(-2),
       landlordVerifiedAt: null,
       landlordVerificationNotes: "Ownership proof and utility bill uploaded for review.",
       landlordVerificationDocumentUrl: "https://example.com/flatbuddy-demo-verification.pdf",
@@ -389,7 +397,7 @@ async function seedProperties() {
       areaName: "HSR Layout",
       monthlyRent: 28000,
       securityDeposit: 56000,
-      availableFrom: new Date("2026-04-10"),
+      availableFrom: daysFromNow(10),
       availableBeds: 2,
       totalBeds: 2,
       furnished: true,
@@ -408,7 +416,7 @@ async function seedProperties() {
       areaName: "Kothrud",
       monthlyRent: 9500,
       securityDeposit: 12000,
-      availableFrom: new Date("2026-04-05"),
+      availableFrom: daysFromNow(5),
       availableBeds: 2,
       totalBeds: 3,
       furnished: true,
@@ -427,7 +435,7 @@ async function seedProperties() {
       areaName: "Dwarka",
       monthlyRent: 18000,
       securityDeposit: 18000,
-      availableFrom: new Date("2026-04-18"),
+      availableFrom: daysFromNow(18),
       availableBeds: 2,
       totalBeds: 2,
       furnished: true,
@@ -620,6 +628,7 @@ async function seedConnectionsAndChats() {
       data: {
         senderId: aarav.id,
         receiverId: harshit.id,
+        pairKey: buildConnectionPairKey(aarav.id, harshit.id),
         cityId: bengaluru.id,
         message: "We have a similar budget and commute preference. Want to shortlist places together?",
         status: "ACCEPTED",
@@ -642,6 +651,7 @@ async function seedConnectionsAndChats() {
       data: {
         senderId: riya.id,
         receiverId: aarav.id,
+        pairKey: buildConnectionPairKey(riya.id, aarav.id),
         cityId: bengaluru.id,
         message: "I am exploring a shared place and liked your profile. Interested in talking?",
         status: "PENDING",
@@ -709,7 +719,7 @@ async function seedConnectionsAndChats() {
       userId: aarav.id,
     },
     data: {
-      lastReadAt: new Date("2026-04-01T08:00:00.000Z"),
+      lastReadAt: daysFromNow(-1),
     },
   });
 }
@@ -844,9 +854,9 @@ async function seedSavedItemsAndGroups() {
   });
 
   const savedTimelineDates = [
-    "2026-03-27T09:15:00.000Z",
-    "2026-03-30T18:10:00.000Z",
-    "2026-04-01T11:25:00.000Z",
+    daysFromNow(-5),
+    daysFromNow(-3),
+    daysFromNow(-1),
   ];
 
   for (const [index, savedEntry] of savedEntries.entries()) {
@@ -859,7 +869,7 @@ async function seedSavedItemsAndGroups() {
     await prisma.savedProperty.update({
       where: { id: savedEntry.id },
       data: {
-        createdAt: new Date(createdAt),
+        createdAt,
       },
     });
   }
@@ -914,7 +924,7 @@ async function seedVisitRequests() {
     {
       propertyId: hsrProperty.id,
       requesterId: aarav.id,
-      requestedDate: new Date("2026-04-06T12:00:00.000Z"),
+      requestedDate: daysFromNow(6),
       note: "Would love to see the room after office hours if possible.",
       status: "PENDING" as const,
       landlordMessage: null,
@@ -922,7 +932,7 @@ async function seedVisitRequests() {
     {
       propertyId: puneProperty.id,
       requesterId: riya.id,
-      requestedDate: new Date("2026-04-04T10:30:00.000Z"),
+      requestedDate: daysFromNow(4),
       note: "Looking to check study space and safety around the building.",
       status: "APPROVED" as const,
       landlordMessage: "Approved. Please carry an ID and arrive 10 minutes early.",
@@ -930,7 +940,7 @@ async function seedVisitRequests() {
     {
       propertyId: delhiProperty.id,
       requesterId: harshit.id,
-      requestedDate: new Date("2026-04-02T18:00:00.000Z"),
+      requestedDate: daysFromNow(3),
       note: "Need a quick evening visit after work to check commute options.",
       status: "APPROVED" as const,
       landlordMessage: "Approved. The building guard has your name at the gate.",
@@ -970,9 +980,9 @@ async function seedVisitRequests() {
   });
 
   const visitTimelineDates = [
-    { createdAt: "2026-03-28T12:00:00.000Z", updatedAt: "2026-03-28T12:00:00.000Z" },
-    { createdAt: "2026-03-30T10:30:00.000Z", updatedAt: "2026-03-31T08:15:00.000Z" },
-    { createdAt: "2026-04-01T18:00:00.000Z", updatedAt: "2026-04-02T07:45:00.000Z" },
+    { createdAt: daysFromNow(-5), updatedAt: daysFromNow(-5) },
+    { createdAt: daysFromNow(-3), updatedAt: daysFromNow(-2) },
+    { createdAt: daysFromNow(-1), updatedAt: daysFromNow(0) },
   ];
 
   for (const [index, visitEntry] of visitEntries.entries()) {
@@ -985,8 +995,8 @@ async function seedVisitRequests() {
     await prisma.visitRequest.update({
       where: { id: visitEntry.id },
       data: {
-        createdAt: new Date(timeline.createdAt),
-        updatedAt: new Date(timeline.updatedAt),
+        createdAt: timeline.createdAt,
+        updatedAt: timeline.updatedAt,
       },
     });
   }

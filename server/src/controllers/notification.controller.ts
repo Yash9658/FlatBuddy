@@ -12,195 +12,189 @@ type NotificationItem = {
   isUnread?: boolean;
 };
 
-export async function getNotifications(req: Request, res: Response) {
-  if (!req.auth) {
-    return res.status(401).json({ message: "Authentication required." });
-  }
-
-  const userId = req.auth.userId;
+async function collectNotifications(userId: string, role: UserRole): Promise<NotificationItem[]> {
   const notifications: NotificationItem[] = [];
 
-  const [currentUser, incomingConnections, incomingGroupInvitations, unreadChatParticipants, outgoingVisits, landlordVisits, openReports, pendingVerificationRequests, storedNotifications] =
-    await Promise.all([
-      prisma.user.findUnique({
-        where: { id: userId },
-        select: {
-          role: true,
-          subscription: true,
-          landlordVerificationStatus: true,
-          landlordVerificationRequestedAt: true,
-          landlordVerifiedAt: true,
-          landlordVerificationNotes: true,
-        },
-      }),
-      prisma.connectionRequest.findMany({
-        where: {
-          receiverId: userId,
-          status: "PENDING",
-        },
-        include: {
-          sender: {
-            select: {
-              email: true,
-              profile: true,
-            },
-          },
-          city: {
-            select: {
-              name: true,
-            },
-          },
-        },
-        orderBy: { createdAt: "desc" },
-        take: 5,
-      }),
-      prisma.groupInvitation.findMany({
-        where: {
-          inviteeUserId: userId,
-          status: "PENDING",
-        },
-        include: {
-          group: {
-            select: {
-              id: true,
-              name: true,
-            },
-          },
-          inviter: {
-            select: {
-              email: true,
-              profile: true,
-            },
+  const [
+    currentUser,
+    incomingConnections,
+    incomingGroupInvitations,
+    unreadChatParticipants,
+    outgoingVisits,
+    landlordVisits,
+    openReports,
+    pendingVerificationRequests,
+    storedNotifications,
+  ] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        role: true,
+        subscription: true,
+        landlordVerificationStatus: true,
+        landlordVerificationRequestedAt: true,
+        landlordVerifiedAt: true,
+        landlordVerificationNotes: true,
+      },
+    }),
+    prisma.connectionRequest.findMany({
+      where: {
+        receiverId: userId,
+        status: "PENDING",
+      },
+      include: {
+        sender: {
+          select: {
+            email: true,
+            profile: { select: { fullName: true } },
           },
         },
-        orderBy: { createdAt: "desc" },
-        take: 5,
-      }),
-      prisma.chatParticipant.findMany({
-        where: {
-          userId,
+        city: {
+          select: {
+            name: true,
+          },
         },
-        include: {
-          chat: {
-            include: {
-              participants: {
-                include: {
-                  user: {
-                    select: {
-                      id: true,
-                      email: true,
-                      profile: true,
-                    },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 5,
+    }),
+    prisma.groupInvitation.findMany({
+      where: {
+        inviteeUserId: userId,
+        status: "PENDING",
+      },
+      include: {
+        group: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+        inviter: {
+          select: {
+            email: true,
+            profile: { select: { fullName: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 5,
+    }),
+    prisma.chatParticipant.findMany({
+      where: { userId },
+      include: {
+        chat: {
+          include: {
+            participants: {
+              include: {
+                user: {
+                  select: {
+                    id: true,
+                    email: true,
+                    profile: { select: { fullName: true } },
                   },
                 },
               },
-              messages: {
-                orderBy: { createdAt: "desc" },
-                take: 1,
+            },
+            messages: {
+              orderBy: { createdAt: "desc" },
+              take: 1,
+            },
+          },
+        },
+      },
+      orderBy: {
+        chat: {
+          updatedAt: "desc",
+        },
+      },
+      take: 8,
+    }),
+    prisma.visitRequest.findMany({
+      where: {
+        requesterId: userId,
+        status: {
+          in: ["APPROVED", "DECLINED"],
+        },
+      },
+      include: {
+        property: {
+          select: {
+            title: true,
+          },
+        },
+      },
+      orderBy: { updatedAt: "desc" },
+      take: 5,
+    }),
+    prisma.visitRequest.findMany({
+      where: {
+        property: {
+          ownerId: userId,
+        },
+        status: "PENDING",
+      },
+      include: {
+        property: {
+          select: {
+            title: true,
+          },
+        },
+        requester: {
+          select: {
+            email: true,
+            profile: { select: { fullName: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 5,
+    }),
+    role === UserRole.ADMIN
+      ? prisma.report.findMany({
+          where: { resolved: false },
+          include: {
+            property: { select: { title: true } },
+            reportedUser: {
+              select: {
+                email: true,
+                profile: { select: { fullName: true } },
               },
             },
           },
-        },
-        orderBy: {
-          chat: {
-            updatedAt: "desc",
+          orderBy: { createdAt: "desc" },
+          take: 5,
+        })
+      : Promise.resolve([]),
+    role === UserRole.ADMIN
+      ? prisma.user.findMany({
+          where: {
+            role: UserRole.LANDLORD,
+            landlordVerificationStatus: "PENDING",
           },
-        },
-        take: 8,
-      }),
-      prisma.visitRequest.findMany({
-        where: {
-          requesterId: userId,
-          status: {
-            in: ["APPROVED", "DECLINED"],
+          select: {
+            id: true,
+            email: true,
+            landlordVerificationRequestedAt: true,
+            profile: { select: { fullName: true } },
           },
-        },
-        include: {
-          property: {
-            select: {
-              title: true,
-            },
-          },
-        },
-        orderBy: { updatedAt: "desc" },
-        take: 5,
-      }),
-      prisma.visitRequest.findMany({
-        where: {
-          property: {
-            ownerId: userId,
-          },
-          status: "PENDING",
-        },
-        include: {
-          property: {
-            select: {
-              title: true,
-            },
-          },
-          requester: {
-            select: {
-              email: true,
-              profile: true,
-            },
-          },
-        },
-        orderBy: { createdAt: "desc" },
-        take: 5,
-      }),
-      req.auth.role === UserRole.ADMIN
-        ? prisma.report.findMany({
-            where: {
-              resolved: false,
-            },
-            include: {
-              property: {
-                select: {
-                  title: true,
-                },
-              },
-              reportedUser: {
-                select: {
-                  email: true,
-                  profile: true,
-                },
-              },
-            },
-            orderBy: { createdAt: "desc" },
-            take: 5,
-          })
-        : Promise.resolve([]),
-      req.auth.role === UserRole.ADMIN
-        ? prisma.user.findMany({
-            where: {
-              role: UserRole.LANDLORD,
-              landlordVerificationStatus: "PENDING",
-            },
-            select: {
-              id: true,
-              email: true,
-              landlordVerificationRequestedAt: true,
-              profile: true,
-            },
-            orderBy: { landlordVerificationRequestedAt: "desc" },
-            take: 5,
-          })
-        : Promise.resolve([]),
-      prisma.userNotification.findMany({
-        where: {
-          userId,
-        },
-        orderBy: { createdAt: "desc" },
-        take: 10,
-      }),
-    ]);
+          orderBy: { landlordVerificationRequestedAt: "desc" },
+          take: 5,
+        })
+      : Promise.resolve([]),
+    prisma.userNotification.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      take: 10,
+    }),
+  ]);
 
   incomingConnections.forEach((connection) => {
     notifications.push({
       id: `connection-${connection.id}`,
       kind: "CONNECTION",
       title: "New partner request",
-      description: `${connection.sender.profile?.fullName ?? connection.sender.email} wants to connect${
+      description: `${connection.sender.profile?.fullName ?? "A tenant partner"} wants to connect${
         connection.city?.name ? ` in ${connection.city.name}` : ""
       }.`,
       createdAt: connection.createdAt,
@@ -213,7 +207,7 @@ export async function getNotifications(req: Request, res: Response) {
       id: `group-invite-${invitation.id}`,
       kind: "GROUP",
       title: "Group invite pending",
-      description: `${invitation.inviter.profile?.fullName ?? invitation.inviter.email} invited you to join ${invitation.group.name}.`,
+      description: `${invitation.inviter.profile?.fullName ?? "A tenant partner"} invited you to join ${invitation.group.name}.`,
       createdAt: invitation.createdAt,
       href: "/groups",
     });
@@ -237,7 +231,7 @@ export async function getNotifications(req: Request, res: Response) {
   unreadChatParticipants.forEach((participant) => {
     const latestMessage = participant.chat.messages[0];
 
-    if (!latestMessage) {
+    if (!latestMessage || latestMessage.senderType === "SYSTEM" || latestMessage.senderId === userId) {
       return;
     }
 
@@ -253,7 +247,7 @@ export async function getNotifications(req: Request, res: Response) {
       title: participant.chat.isGroup ? "New group chat activity" : "New message",
       description: participant.chat.isGroup
         ? latestMessage.body
-        : `${otherParticipant?.profile?.fullName ?? otherParticipant?.email ?? "A partner"}: ${latestMessage.body}`,
+        : `${otherParticipant?.profile?.fullName ?? "A partner"}: ${latestMessage.body}`,
       createdAt: latestMessage.createdAt,
       href: "/inbox",
     });
@@ -275,7 +269,7 @@ export async function getNotifications(req: Request, res: Response) {
       id: `visit-landlord-${visit.id}`,
       kind: "VISIT",
       title: "New property visit request",
-      description: `${visit.requester.profile?.fullName ?? visit.requester.email} requested a visit for ${
+      description: `${visit.requester.profile?.fullName ?? "A tenant"} requested a visit for ${
         visit.property.title
       }.`,
       createdAt: visit.createdAt,
@@ -357,9 +351,18 @@ export async function getNotifications(req: Request, res: Response) {
     });
   }
 
-  const sortedNotifications = notifications
+  return notifications
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
     .slice(0, 25);
+}
+
+export async function getNotifications(req: Request, res: Response) {
+  if (!req.auth) {
+    return res.status(401).json({ message: "Authentication required." });
+  }
+
+  const userId = req.auth.userId;
+  const sortedNotifications = await collectNotifications(userId, req.auth.role);
 
   const notificationReads = await prisma.notificationRead.findMany({
     where: {
@@ -417,222 +420,8 @@ export async function markAllNotificationsRead(req: Request, res: Response) {
     return res.status(401).json({ message: "Authentication required." });
   }
 
-  const notificationsResponse: Response | null = null;
-  void notificationsResponse;
-
   const userId = req.auth.userId;
-  const notifications: NotificationItem[] = [];
-
-  const [currentUser, incomingConnections, incomingGroupInvitations, unreadChatParticipants, outgoingVisits, landlordVisits, openReports, pendingVerificationRequests, storedNotifications] =
-    await Promise.all([
-      prisma.user.findUnique({
-        where: { id: userId },
-        select: {
-          role: true,
-          subscription: true,
-          landlordVerificationStatus: true,
-          landlordVerificationRequestedAt: true,
-          landlordVerifiedAt: true,
-          landlordVerificationNotes: true,
-        },
-      }),
-      prisma.connectionRequest.findMany({
-        where: {
-          receiverId: userId,
-          status: "PENDING",
-        },
-        select: { id: true, createdAt: true },
-        orderBy: { createdAt: "desc" },
-        take: 5,
-      }),
-      prisma.groupInvitation.findMany({
-        where: {
-          inviteeUserId: userId,
-          status: "PENDING",
-        },
-        select: { id: true, createdAt: true },
-        orderBy: { createdAt: "desc" },
-        take: 5,
-      }),
-      prisma.chatParticipant.findMany({
-        where: { userId },
-        include: {
-          chat: {
-            include: {
-              messages: {
-                orderBy: { createdAt: "desc" },
-                take: 1,
-              },
-            },
-          },
-        },
-        orderBy: {
-          chat: {
-            updatedAt: "desc",
-          },
-        },
-        take: 8,
-      }),
-      prisma.visitRequest.findMany({
-        where: {
-          requesterId: userId,
-          status: {
-            in: ["APPROVED", "DECLINED"],
-          },
-        },
-        select: {
-          id: true,
-          updatedAt: true,
-        },
-        orderBy: { updatedAt: "desc" },
-        take: 5,
-      }),
-      prisma.visitRequest.findMany({
-        where: {
-          property: {
-            ownerId: userId,
-          },
-          status: "PENDING",
-        },
-        select: {
-          id: true,
-          createdAt: true,
-        },
-        orderBy: { createdAt: "desc" },
-        take: 5,
-      }),
-      req.auth.role === UserRole.ADMIN
-        ? prisma.report.findMany({
-            where: { resolved: false },
-            select: { id: true, createdAt: true },
-            orderBy: { createdAt: "desc" },
-            take: 5,
-          })
-        : Promise.resolve([]),
-      req.auth.role === UserRole.ADMIN
-        ? prisma.user.findMany({
-            where: {
-              role: UserRole.LANDLORD,
-              landlordVerificationStatus: "PENDING",
-            },
-            select: {
-              id: true,
-              landlordVerificationRequestedAt: true,
-            },
-            orderBy: { landlordVerificationRequestedAt: "desc" },
-            take: 5,
-          })
-        : Promise.resolve([]),
-      prisma.userNotification.findMany({
-        where: {
-          userId,
-        },
-        select: {
-          id: true,
-          kind: true,
-          createdAt: true,
-        },
-        orderBy: { createdAt: "desc" },
-        take: 10,
-      }),
-    ]);
-
-  incomingConnections.forEach((item) => {
-    notifications.push({ id: `connection-${item.id}`, kind: "CONNECTION", title: "", description: "", createdAt: item.createdAt, href: "" });
-  });
-  incomingGroupInvitations.forEach((item) => {
-    notifications.push({ id: `group-invite-${item.id}`, kind: "GROUP", title: "", description: "", createdAt: item.createdAt, href: "" });
-  });
-  storedNotifications.forEach((item) => {
-    if (item.kind !== "GROUP") {
-      return;
-    }
-
-    notifications.push({
-      id: `stored-${item.id}`,
-      kind: "GROUP",
-      title: "",
-      description: "",
-      createdAt: item.createdAt,
-      href: "",
-    });
-  });
-  unreadChatParticipants.forEach((item) => {
-    const latestMessage = item.chat.messages[0];
-    if (latestMessage && (!item.lastReadAt || latestMessage.createdAt > item.lastReadAt)) {
-      notifications.push({
-        id: `chat-${item.chatId}-${latestMessage.id}`,
-        kind: "CHAT",
-        title: "",
-        description: "",
-        createdAt: latestMessage.createdAt,
-        href: "",
-      });
-    }
-  });
-  outgoingVisits.forEach((item) => {
-    notifications.push({ id: `visit-requester-${item.id}`, kind: "VISIT", title: "", description: "", createdAt: item.updatedAt, href: "" });
-  });
-  landlordVisits.forEach((item) => {
-    notifications.push({ id: `visit-landlord-${item.id}`, kind: "VISIT", title: "", description: "", createdAt: item.createdAt, href: "" });
-  });
-  openReports.forEach((item) => {
-    notifications.push({ id: `report-${item.id}`, kind: "ADMIN", title: "", description: "", createdAt: item.createdAt, href: "" });
-  });
-  pendingVerificationRequests.forEach((item) => {
-    notifications.push({
-      id: `verification-review-${item.id}-${item.landlordVerificationRequestedAt?.toISOString() ?? "pending"}`,
-      kind: "ADMIN",
-      title: "",
-      description: "",
-      createdAt: item.landlordVerificationRequestedAt ?? new Date(),
-      href: "",
-    });
-  });
-  if (currentUser?.landlordVerificationStatus === "PENDING" && currentUser.landlordVerificationRequestedAt) {
-    notifications.push({
-      id: `verification-status-pending-${currentUser.landlordVerificationRequestedAt.toISOString()}`,
-      kind: "VERIFICATION",
-      title: "",
-      description: "",
-      createdAt: currentUser.landlordVerificationRequestedAt,
-      href: "",
-    });
-  }
-  if (currentUser?.landlordVerificationStatus === "APPROVED" && currentUser.landlordVerifiedAt) {
-    notifications.push({
-      id: `verification-status-approved-${currentUser.landlordVerifiedAt.toISOString()}`,
-      kind: "VERIFICATION",
-      title: "",
-      description: "",
-      createdAt: currentUser.landlordVerifiedAt,
-      href: "",
-    });
-  }
-  if (currentUser?.landlordVerificationStatus === "REJECTED" && currentUser.landlordVerificationRequestedAt) {
-    notifications.push({
-      id: `verification-status-rejected-${currentUser.landlordVerificationRequestedAt.toISOString()}`,
-      kind: "VERIFICATION",
-      title: "",
-      description: "",
-      createdAt: currentUser.landlordVerificationRequestedAt,
-      href: "",
-    });
-  }
-  if (currentUser?.subscription?.cancelAtPeriodEnd && currentUser.subscription.currentPeriodEnd) {
-    notifications.push({
-      id: `billing-${currentUser.subscription.id}`,
-      kind: "BILLING",
-      title: "",
-      description: "",
-      createdAt: currentUser.subscription.updatedAt,
-      href: "",
-    });
-  }
-
-  const visibleNotifications = notifications
-    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-    .slice(0, 25);
+  const visibleNotifications = await collectNotifications(userId, req.auth.role);
 
   await prisma.notificationRead.createMany({
     data: visibleNotifications.map((notification) => ({

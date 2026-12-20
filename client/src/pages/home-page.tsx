@@ -123,7 +123,7 @@ export function HomePage() {
         <Card>
           <CardHeader>
             <CardTitle>Sample tenant matches</CardTitle>
-            <CardDescription>Compatibility should feel helpful, not random.</CardDescription>
+            <CardDescription>Dealbreakers first, with clear fit tiers and trade-offs—not arbitrary scores.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
             {sampleMatches.map((match) => (
@@ -133,7 +133,21 @@ export function HomePage() {
                     <p className="font-semibold">{match.name}</p>
                     <p className="text-sm text-muted-foreground">{match.role}</p>
                   </div>
-                  <Badge variant="success">{match.compatibility}% match</Badge>
+                  <Badge
+                    variant={
+                      match.fitTier === "EXACT_FIT"
+                        ? "success"
+                        : match.fitTier === "GOOD_FIT"
+                          ? "default"
+                          : "warning"
+                    }
+                  >
+                    {match.fitTier === "EXACT_FIT"
+                      ? "Exact fit"
+                      : match.fitTier === "GOOD_FIT"
+                        ? "Good fit"
+                        : "Has trade-offs"}
+                  </Badge>
                 </div>
                 <p className="mt-3 text-sm text-muted-foreground">
                   {match.city} · {match.budget} · {match.moveIn}

@@ -1,10 +1,17 @@
-import { OccupationType, UserRole, VerificationStatus } from "@prisma/client";
+import {
+  ListingStatus,
+  MatchDealbreaker,
+  OccupationType,
+  UserRole,
+  VerificationStatus,
+} from "@prisma/client";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { computeProfileCompletion } from "../lib/profile-completion.js";
 import { prisma } from "../lib/prisma.js";
 import { publicTenantSelect } from "../lib/public-selects.js";
-import { buildMatchInsights, calculateCompatibilityScore, getSharedInterests } from "../utils/compatibility.js";
+import { getSubscriptionAccess } from "../lib/subscriptions.js";
+import { evaluateTenantMatch } from "../utils/compatibility.js";
 
 const httpUrlSchema = z.string().url().refine((value) => {
   const protocol = new URL(value).protocol;
@@ -39,6 +46,7 @@ const preferenceSchema = z.object({
   languagePreferences: z.array(z.string()).default([]),
   interests: z.array(z.string()).default([]),
   occupationPreference: z.nativeEnum(OccupationType).optional(),
+  dealbreakers: z.array(z.nativeEnum(MatchDealbreaker)).default([]),
 });
 
 const verificationRequestSchema = z.object({
@@ -142,7 +150,48 @@ export async function updateRoleSelection(req: Request, res: Response) {
     return res.status(401).json({ message: "Authentication required." });
   }
 
+  if (req.auth.role === UserRole.ADMIN) {
+    return res.status(403).json({ message: "Admin accounts cannot switch roles." });
+  }
+
   const payload = roleSelectionSchema.parse(req.body);
+
+  if (payload.role !== req.auth.role) {
+    const [subscriptionAccess, liveListingsCount, activeGroupsCount] = await Promise.all([
+      getSubscriptionAccess(req.auth.userId),
+      req.auth.role === UserRole.LANDLORD
+        ? prisma.property.count({
+            where: {
+              ownerId: req.auth.userId,
+              status: { in: [ListingStatus.ACTIVE, ListingStatus.PAUSED] },
+            },
+          })
+        : Promise.resolve(0),
+      req.auth.role === UserRole.TENANT
+        ? prisma.group.count({
+            where: { ownerUserId: req.auth.userId },
+          })
+        : Promise.resolve(0),
+    ]);
+
+    if (subscriptionAccess.isEntitled) {
+      return res.status(409).json({
+        message: "Cancel or expire your active subscription before switching account roles.",
+      });
+    }
+
+    if (liveListingsCount > 0) {
+      return res.status(409).json({
+        message: "Pause or remove your live property listings before switching to a tenant account.",
+      });
+    }
+
+    if (activeGroupsCount > 0) {
+      return res.status(409).json({
+        message: "Delete or transfer your tenant groups before switching to a landlord account.",
+      });
+    }
+  }
 
   const [currentProfile, currentPreference] = await Promise.all([
     prisma.profile.findUnique({ where: { userId: req.auth.userId } }),
@@ -194,61 +243,84 @@ export async function getUserProfileDetail(req: Request, res: Response) {
 
   const userId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
 
-  const [viewer, targetUser, existingConnection, sharedGroups] = await Promise.all([
-    prisma.user.findUnique({
-      where: { id: req.auth.userId },
-      include: {
-        profile: {
-          include: {
-            targetCity: true,
-          },
-        },
-        preference: true,
-      },
-    }),
-    prisma.user.findUnique({
-      where: { id: userId, isSuspended: false, isEmailVerified: true },
-      select: publicTenantSelect,
-    }),
-    prisma.connectionRequest.findFirst({
-      where: {
-        OR: [
-          { senderId: req.auth.userId, receiverId: userId },
-          { senderId: userId, receiverId: req.auth.userId },
-        ],
-      },
-      select: {
-        id: true,
-        status: true,
-        createdAt: true,
-        senderId: true,
-        receiverId: true,
-      },
-    }),
-    prisma.group.findMany({
-      where: {
-        members: {
-          some: {
-            userId: req.auth.userId,
-          },
-        },
-        AND: [
-          {
-            members: {
-              some: {
-                userId,
-              },
+  const [viewer, targetUser, existingConnection, sharedGroups, subscriptionAccess, sharedSavedRows] =
+    await Promise.all([
+      prisma.user.findUnique({
+        where: { id: req.auth.userId },
+        include: {
+          profile: {
+            include: {
+              targetCity: true,
             },
           },
-        ],
-      },
-      select: {
-        id: true,
-        name: true,
-      },
-      take: 5,
-    }),
-  ]);
+          preference: true,
+        },
+      }),
+      prisma.user.findUnique({
+        where: { id: userId, isSuspended: false, isEmailVerified: true },
+        select: publicTenantSelect,
+      }),
+      prisma.connectionRequest.findFirst({
+        where: {
+          OR: [
+            { senderId: req.auth.userId, receiverId: userId },
+            { senderId: userId, receiverId: req.auth.userId },
+          ],
+        },
+        select: {
+          id: true,
+          status: true,
+          createdAt: true,
+          senderId: true,
+          receiverId: true,
+        },
+      }),
+      prisma.group.findMany({
+        where: {
+          members: {
+            some: {
+              userId: req.auth.userId,
+            },
+          },
+          AND: [
+            {
+              members: {
+                some: {
+                  userId,
+                },
+              },
+            },
+          ],
+        },
+        select: {
+          id: true,
+          name: true,
+        },
+        take: 5,
+      }),
+      getSubscriptionAccess(req.auth.userId),
+      prisma.savedProperty.findMany({
+        where: {
+          userId: req.auth.userId,
+          property: {
+            status: ListingStatus.ACTIVE,
+            savedBy: {
+              some: { userId },
+            },
+          },
+        },
+        select: {
+          property: {
+            select: {
+              id: true,
+              title: true,
+              areaName: true,
+            },
+          },
+        },
+        take: 5,
+      }),
+    ]);
 
   if (!viewer) {
     return res.status(404).json({ message: "Your account was not found." });
@@ -258,24 +330,25 @@ export async function getUserProfileDetail(req: Request, res: Response) {
     return res.status(404).json({ message: "Tenant profile not found." });
   }
 
-  const compatibilityScore = calculateCompatibilityScore(viewer, targetUser);
-  const sharedInterests = getSharedInterests(viewer, targetUser);
-  const insights = buildMatchInsights(viewer, targetUser);
-  const moveInGapDays =
-    viewer.profile?.moveInDate && targetUser.profile?.moveInDate
-      ? Math.round(
-          Math.abs(viewer.profile.moveInDate.getTime() - targetUser.profile.moveInDate.getTime()) /
-            (1000 * 60 * 60 * 24),
-        )
-      : null;
+  const sharedSavedProperties = sharedSavedRows.map((row) => row.property);
+  const evaluation = evaluateTenantMatch(viewer, targetUser, sharedSavedProperties);
+  const hasProInsights = subscriptionAccess.hasTenantPro || req.auth.role === UserRole.ADMIN;
 
   return res.json({
     user: targetUser,
-    compatibilityScore,
-    sharedInterests,
-    insights,
+    fitTier: evaluation.fitTier,
+    isEligible: evaluation.isEligible,
+    blockedReasons: evaluation.blockedReasons,
+    aligned: hasProInsights ? evaluation.aligned : [],
+    tradeoffs: evaluation.tradeoffs,
+    budgetOverlapRange: evaluation.budgetOverlapRange,
+    sharedInterests: evaluation.sharedInterests,
+    sharedLanguages: evaluation.sharedLanguages,
     sharedGroups,
-    moveInGapDays,
+    sharedSavedPropertyCount: evaluation.sharedSavedPropertyCount,
+    sharedSavedProperties: hasProInsights ? evaluation.sharedSavedProperties : [],
+    sameArea: evaluation.sameArea,
+    moveInGapDays: evaluation.moveInGapDays,
     connection: existingConnection
       ? {
           id: existingConnection.id,
@@ -297,6 +370,17 @@ export async function requestLandlordVerification(req: Request, res: Response) {
   }
 
   const payload = verificationRequestSchema.parse(req.body);
+
+  const existingUser = await prisma.user.findUnique({
+    where: { id: req.auth.userId },
+    select: { landlordVerificationStatus: true },
+  });
+
+  if (existingUser?.landlordVerificationStatus === VerificationStatus.APPROVED) {
+    return res.status(409).json({
+      message: "Your landlord account is already verified.",
+    });
+  }
 
   const updatedUser = await prisma.user.update({
     where: { id: req.auth.userId },

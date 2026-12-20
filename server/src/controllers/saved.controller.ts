@@ -1,7 +1,8 @@
-import { UserRole } from "@prisma/client";
+import { ListingStatus, UserRole } from "@prisma/client";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
+import { publicPropertyOwnerSelect, publicTenantSelect } from "../lib/public-selects.js";
 
 const savedUserSchema = z.object({
   targetUserId: z.string().min(1),
@@ -11,26 +12,35 @@ const savedPropertySchema = z.object({
   propertyId: z.string().min(1),
 });
 
+const savedPropertyInclude = {
+  property: {
+    include: {
+      city: true,
+      images: {
+        orderBy: { sortOrder: "asc" as const },
+      },
+      owner: {
+        select: publicPropertyOwnerSelect,
+      },
+    },
+  },
+} as const;
+
 export async function listSavedUsers(req: Request, res: Response) {
   if (!req.auth) {
     return res.status(401).json({ message: "Authentication required." });
   }
 
   const savedUsers = await prisma.savedUser.findMany({
-    where: { ownerUserId: req.auth.userId },
+    where: {
+      ownerUserId: req.auth.userId,
+      target: {
+        isSuspended: false,
+      },
+    },
     include: {
       target: {
-        select: {
-          id: true,
-          email: true,
-          role: true,
-          profile: {
-            include: {
-              targetCity: true,
-            },
-          },
-          preference: true,
-        },
+        select: publicTenantSelect,
       },
     },
     orderBy: { createdAt: "desc" },
@@ -52,10 +62,10 @@ export async function saveUser(req: Request, res: Response) {
 
   const targetUser = await prisma.user.findUnique({
     where: { id: payload.targetUserId },
-    select: { id: true, role: true },
+    select: { id: true, role: true, isSuspended: true, isEmailVerified: true },
   });
 
-  if (!targetUser || targetUser.role !== UserRole.TENANT) {
+  if (!targetUser || targetUser.role !== UserRole.TENANT || targetUser.isSuspended || !targetUser.isEmailVerified) {
     return res.status(404).json({ message: "User not found." });
   }
 
@@ -73,17 +83,7 @@ export async function saveUser(req: Request, res: Response) {
     },
     include: {
       target: {
-        select: {
-          id: true,
-          email: true,
-          role: true,
-          profile: {
-            include: {
-              targetCity: true,
-            },
-          },
-          preference: true,
-        },
+        select: publicTenantSelect,
       },
     },
   });
@@ -114,24 +114,16 @@ export async function listSavedProperties(req: Request, res: Response) {
   }
 
   const savedProperties = await prisma.savedProperty.findMany({
-    where: { userId: req.auth.userId },
-    include: {
+    where: {
+      userId: req.auth.userId,
       property: {
-        include: {
-          city: true,
-          images: {
-            orderBy: { sortOrder: "asc" },
-          },
-          owner: {
-            select: {
-              id: true,
-              role: true,
-              profile: true,
-            },
-          },
+        status: ListingStatus.ACTIVE,
+        owner: {
+          isSuspended: false,
         },
       },
     },
+    include: savedPropertyInclude,
     orderBy: { createdAt: "desc" },
   });
 
@@ -147,11 +139,17 @@ export async function saveProperty(req: Request, res: Response) {
 
   const property = await prisma.property.findUnique({
     where: { id: payload.propertyId },
-    select: { id: true },
+    select: {
+      id: true,
+      status: true,
+      owner: {
+        select: { isSuspended: true },
+      },
+    },
   });
 
-  if (!property) {
-    return res.status(404).json({ message: "Property not found." });
+  if (!property || property.status !== ListingStatus.ACTIVE || property.owner.isSuspended) {
+    return res.status(404).json({ message: "Active property not found." });
   }
 
   const savedProperty = await prisma.savedProperty.upsert({
@@ -166,23 +164,7 @@ export async function saveProperty(req: Request, res: Response) {
       userId: req.auth.userId,
       propertyId: payload.propertyId,
     },
-    include: {
-      property: {
-        include: {
-          city: true,
-          images: {
-            orderBy: { sortOrder: "asc" },
-          },
-          owner: {
-            select: {
-              id: true,
-              role: true,
-              profile: true,
-            },
-          },
-        },
-      },
-    },
+    include: savedPropertyInclude,
   });
 
   return res.status(201).json(savedProperty);

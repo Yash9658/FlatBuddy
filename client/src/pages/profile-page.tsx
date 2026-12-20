@@ -22,6 +22,7 @@ import type {
   DrinkingPreference,
   FoodPreference,
   LandlordAnalytics,
+  MatchDealbreaker,
   MatchItem,
   OccupationType,
   PropertyItem,
@@ -32,6 +33,14 @@ const occupationOptions: OccupationType[] = ["STUDENT", "WORKING_PROFESSIONAL", 
 const foodOptions: FoodPreference[] = ["VEGETARIAN", "NON_VEGETARIAN", "EGGETARIAN", "FLEXIBLE"];
 const smokingOptions: SmokingPreference[] = ["NO", "OCCASIONAL", "YES", "FLEXIBLE"];
 const drinkingOptions: DrinkingPreference[] = ["NO", "OCCASIONAL", "YES", "FLEXIBLE"];
+const dealbreakerOptions: Array<{ value: MatchDealbreaker; label: string }> = [
+  { value: "BUDGET_OVERLAP", label: "Budget must overlap" },
+  { value: "NO_SMOKING", label: "Strictly non-smoking" },
+  { value: "NO_DRINKING", label: "Strictly non-drinking" },
+  { value: "SAME_FOOD", label: "Same food preference" },
+  { value: "PETS_REQUIRED", label: "Must be pet-friendly" },
+  { value: "SAME_GENDER", label: "Same gender only" },
+];
 
 export function ProfilePage() {
   const { user, accessToken, isLoading, refreshUser } = useAuth();
@@ -74,6 +83,7 @@ export function ProfilePage() {
   const [petsFriendly, setPetsFriendly] = useState(false);
   const [languagePreferences, setLanguagePreferences] = useState("");
   const [interests, setInterests] = useState("");
+  const [dealbreakers, setDealbreakers] = useState<MatchDealbreaker[]>([]);
 
   useEffect(() => {
     if (!user) {
@@ -102,6 +112,7 @@ export function ProfilePage() {
     setPetsFriendly(nextPreference.petsFriendly);
     setLanguagePreferences(nextPreference.languagePreferences);
     setInterests(nextPreference.interests);
+    setDealbreakers(nextPreference.dealbreakers);
   }, [user]);
 
   if (!user) {
@@ -189,6 +200,7 @@ export function ProfilePage() {
           petsFriendly,
           languagePreferences: splitCsv(languagePreferences),
           interests: splitCsv(interests),
+          dealbreakers,
         }),
       });
       await refreshUser();
@@ -201,11 +213,8 @@ export function ProfilePage() {
   }
 
   const targetCityName = cities.find((city) => city.id === targetCityId)?.name ?? "Select city";
-  const averageCompatibility =
-    matches.length > 0
-      ? Math.round(matches.reduce((total, match) => total + match.compatibilityScore, 0) / matches.length)
-      : 0;
-  const highFitMatches = matches.filter((match) => match.compatibilityScore >= 80).length;
+  const exactFitMatches = matches.filter((match) => match.fitTier === "EXACT_FIT").length;
+  const goodFitMatches = matches.filter((match) => match.fitTier === "GOOD_FIT").length;
   const commonInterestMap = new Map<string, number>();
 
   matches.forEach((match) => {
@@ -281,7 +290,6 @@ export function ProfilePage() {
 
   return (
     <TenantProfileView
-      averageCompatibility={averageCompatibility}
       bio={bio}
       budgetMax={budgetMax}
       budgetMin={budgetMin}
@@ -291,11 +299,13 @@ export function ProfilePage() {
       cleanlinessLevel={cleanlinessLevel}
       commonInterests={commonInterests}
       currentCity={currentCity}
+      dealbreakers={dealbreakers}
       drinkingPreference={drinkingPreference}
+      exactFitMatches={exactFitMatches}
       foodPreference={foodPreference}
       fullName={fullName}
+      goodFitMatches={goodFitMatches}
       hasTenantPro={hasTenantPro}
-      highFitMatches={highFitMatches}
       interests={interests}
       isSavingPreference={isSavingPreference}
       isSavingProfile={isSavingProfile}
@@ -316,6 +326,7 @@ export function ProfilePage() {
       setBudgetMin={setBudgetMin}
       setCleanlinessLevel={setCleanlinessLevel}
       setCurrentCity={setCurrentCity}
+      setDealbreakers={setDealbreakers}
       setDrinkingPreference={setDrinkingPreference}
       setFoodPreference={setFoodPreference}
       setFullName={setFullName}
@@ -415,8 +426,8 @@ function LandlordProfileView({
         <CardContent className="flex flex-col gap-5">
           <div className="flex items-center gap-4">
             <Avatar
-              fallback={getInitials(fullName || user.email)}
-              alt={fullName || user.email}
+              fallback={getInitials(fullName || user.email || "FB")}
+              alt={fullName || user.email || "FlatBuddy user"}
               src={user.profile?.avatarUrl ?? undefined}
               className="size-16"
             />
@@ -698,8 +709,8 @@ function AdminProfileView({
         <CardContent className="flex flex-col gap-5">
           <div className="flex items-center gap-4">
             <Avatar
-              fallback={getInitials(fullName || user.email)}
-              alt={fullName || user.email}
+              fallback={getInitials(fullName || user.email || "FB")}
+              alt={fullName || user.email || "FlatBuddy user"}
               src={user.profile?.avatarUrl ?? undefined}
               className="size-16"
             />
@@ -810,7 +821,6 @@ function AdminProfileView({
 }
 
 type TenantProfileViewProps = {
-  averageCompatibility: number;
   bio: string;
   budgetMax: string;
   budgetMin: string;
@@ -820,11 +830,13 @@ type TenantProfileViewProps = {
   cleanlinessLevel: string;
   commonInterests: string[];
   currentCity: string;
+  dealbreakers: MatchDealbreaker[];
   drinkingPreference: DrinkingPreference;
+  exactFitMatches: number;
   foodPreference: FoodPreference;
   fullName: string;
+  goodFitMatches: number;
   hasTenantPro: boolean;
-  highFitMatches: number;
   interests: string;
   isSavingPreference: boolean;
   isSavingProfile: boolean;
@@ -845,6 +857,7 @@ type TenantProfileViewProps = {
   setBudgetMin: (value: string) => void;
   setCleanlinessLevel: (value: string) => void;
   setCurrentCity: (value: string) => void;
+  setDealbreakers: (value: MatchDealbreaker[]) => void;
   setDrinkingPreference: (value: DrinkingPreference) => void;
   setFoodPreference: (value: FoodPreference) => void;
   setFullName: (value: string) => void;
@@ -865,7 +878,6 @@ type TenantProfileViewProps = {
 };
 
 function TenantProfileView({
-  averageCompatibility,
   bio,
   budgetMax,
   budgetMin,
@@ -875,11 +887,13 @@ function TenantProfileView({
   cleanlinessLevel,
   commonInterests,
   currentCity,
+  dealbreakers,
   drinkingPreference,
+  exactFitMatches,
   foodPreference,
   fullName,
+  goodFitMatches,
   hasTenantPro,
-  highFitMatches,
   interests,
   isSavingPreference,
   isSavingProfile,
@@ -900,6 +914,7 @@ function TenantProfileView({
   setBudgetMin,
   setCleanlinessLevel,
   setCurrentCity,
+  setDealbreakers,
   setDrinkingPreference,
   setFoodPreference,
   setFullName,
@@ -932,8 +947,8 @@ function TenantProfileView({
         <CardContent className="flex flex-col gap-5">
           <div className="flex items-center gap-4">
             <Avatar
-              fallback={getInitials(fullName || user.email)}
-              alt={fullName || user.email}
+              fallback={getInitials(fullName || user.email || "FB")}
+              alt={fullName || user.email || "FlatBuddy user"}
               src={user.profile?.avatarUrl ?? undefined}
               className="size-16"
             />
@@ -1075,7 +1090,7 @@ function TenantProfileView({
         <Card>
           <CardHeader>
             <CardTitle>Preferences and lifestyle</CardTitle>
-            <CardDescription>These feed the compatibility score on the partner finder.</CardDescription>
+            <CardDescription>These feed the constraint-first fit tiers and trade-off alerts on partner finder.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-5">
             <div className="grid gap-5 md:grid-cols-2">
@@ -1130,6 +1145,30 @@ function TenantProfileView({
               Interests
               <Input value={interests} onChange={(event) => setInterests(event.target.value)} placeholder="Cricket, Gym, Movie nights" />
             </label>
+            <div className="grid gap-3">
+              <p className="text-sm font-medium">Hard dealbreakers (hide conflicting matches automatically)</p>
+              <div className="grid gap-2 md:grid-cols-2">
+                {dealbreakerOptions.map((option) => (
+                  <label
+                    key={option.value}
+                    className="flex items-center gap-3 rounded-2xl border border-border bg-white px-4 py-3 text-sm"
+                  >
+                    <input
+                      checked={dealbreakers.includes(option.value)}
+                      onChange={(event) => {
+                        setDealbreakers(
+                          event.target.checked
+                            ? [...dealbreakers, option.value]
+                            : dealbreakers.filter((item) => item !== option.value),
+                        );
+                      }}
+                      type="checkbox"
+                    />
+                    {option.label}
+                  </label>
+                ))}
+              </div>
+            </div>
             <div className="flex flex-wrap gap-2">
               {splitCsv(interests).slice(0, 6).map((item) => (
                 <Badge key={item} variant="outline">
@@ -1165,7 +1204,21 @@ function TenantProfileView({
                       {formatLabel(match.user.profile?.occupation ?? "OTHER")} · {match.user.profile?.preferredArea ?? "Area flexible"}
                     </p>
                   </div>
-                  <Badge variant="success">{match.compatibilityScore}% match</Badge>
+                  <Badge
+                    variant={
+                      match.fitTier === "EXACT_FIT"
+                        ? "success"
+                        : match.fitTier === "GOOD_FIT"
+                          ? "default"
+                          : "warning"
+                    }
+                  >
+                    {match.fitTier === "EXACT_FIT"
+                      ? "Exact fit"
+                      : match.fitTier === "GOOD_FIT"
+                        ? "Good fit"
+                        : "Has trade-offs"}
+                  </Badge>
                 </div>
               </div>
             ))}
@@ -1187,9 +1240,9 @@ function TenantProfileView({
               <>
                 <div className="grid gap-4 md:grid-cols-3">
                   {[
-                    { label: "Average match score", value: `${averageCompatibility}%` },
-                    { label: "High-fit matches", value: String(highFitMatches) },
-                    { label: "Total live matches", value: String(matches.length) },
+                    { label: "Exact fit matches", value: String(exactFitMatches) },
+                    { label: "Good fit matches", value: String(goodFitMatches) },
+                    { label: "Total eligible matches", value: String(matches.length) },
                   ].map((item) => (
                     <div key={item.label} className="rounded-2xl border border-border bg-white p-4">
                       <p className="text-sm text-muted-foreground">{item.label}</p>
@@ -1248,6 +1301,7 @@ function hydratePreferenceState(user: AuthUser) {
     petsFriendly: user.preference?.petsFriendly ?? false,
     languagePreferences: (user.preference?.languagePreferences ?? []).join(", "),
     interests: (user.preference?.interests ?? []).join(", "),
+    dealbreakers: user.preference?.dealbreakers ?? [],
   };
 }
 

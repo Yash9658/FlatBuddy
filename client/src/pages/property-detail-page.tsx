@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { PropertyMapEmbed } from "@/components/property-map-embed";
+import { ReportButton } from "@/components/report-form";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/context/auth-context";
@@ -16,7 +17,7 @@ import { resolveAssetUrl } from "@/lib/constants";
 
 export function PropertyDetailPage() {
   const { id } = useParams();
-  const { accessToken } = useAuth();
+  const { accessToken, user } = useAuth();
   const { showToast } = useToast();
   const [refreshKey, setRefreshKey] = useState(0);
   const [savedRefreshKey, setSavedRefreshKey] = useState(0);
@@ -26,6 +27,7 @@ export function PropertyDetailPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
   const [isSubmittingVisit, setIsSubmittingVisit] = useState(false);
+  const [isCancelingVisit, setIsCancelingVisit] = useState(false);
   const { detail, isLoading, error } = usePropertyDetail(id, accessToken, refreshKey);
   const { items: savedProperties } = useSavedProperties(accessToken, savedRefreshKey);
   const { visits } = useVisits(accessToken, visitsRefreshKey);
@@ -136,6 +138,31 @@ export function PropertyDetailPage() {
       });
     } finally {
       setIsSubmittingVisit(false);
+    }
+  }
+
+  async function handleCancelVisit() {
+    if (!accessToken || !visitStatus) {
+      return;
+    }
+
+    setIsCancelingVisit(true);
+
+    try {
+      await apiFetch(`/visits/${visitStatus.id}`, {
+        method: "DELETE",
+        token: accessToken,
+      });
+      setMessage("Visit request canceled.");
+      showToast({ title: "Visit canceled", variant: "success" });
+      setVisitsRefreshKey((value) => value + 1);
+      setRefreshKey((value) => value + 1);
+    } catch (cancelError) {
+      const msg = cancelError instanceof Error ? cancelError.message : "Unable to cancel visit request.";
+      setMessage(msg);
+      showToast({ title: "Cancel failed", description: msg, variant: "error" });
+    } finally {
+      setIsCancelingVisit(false);
     }
   }
 
@@ -298,6 +325,9 @@ export function PropertyDetailPage() {
               <Link className={buttonVariants({ variant: "outline" })} to="/properties">
                 Back to property feed
               </Link>
+              {user?.id !== property.owner?.id ? (
+                <ReportButton propertyId={property.id} label="Report listing" />
+              ) : null}
             </CardContent>
           </Card>
 
@@ -317,9 +347,15 @@ export function PropertyDetailPage() {
               {visitStatus?.landlordMessage ? (
                 <p className="text-sm text-muted-foreground">Landlord note: {visitStatus.landlordMessage}</p>
               ) : null}
-              <Button disabled={isSubmittingVisit} onClick={() => void handleVisitRequest()}>
-                {isSubmittingVisit ? "Requesting..." : "Request visit"}
-              </Button>
+              {visitStatus?.status === "PENDING" ? (
+                <Button disabled={isCancelingVisit} variant="outline" onClick={() => void handleCancelVisit()}>
+                  {isCancelingVisit ? "Canceling..." : "Cancel pending visit"}
+                </Button>
+              ) : (
+                <Button disabled={isSubmittingVisit} onClick={() => void handleVisitRequest()}>
+                  {isSubmittingVisit ? "Requesting..." : "Request visit"}
+                </Button>
+              )}
             </CardContent>
           </Card>
 
@@ -337,7 +373,7 @@ export function PropertyDetailPage() {
               </div>
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Mail className="size-4" />
-                {property.owner?.email ?? "Email available after sign-in"}
+                {property.owner?.email ?? "Coordinate safely via visit requests"}
               </div>
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <ShieldCheck className="size-4" />
