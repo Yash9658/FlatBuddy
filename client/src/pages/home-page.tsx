@@ -37,9 +37,9 @@ export function HomePage() {
             </div>
             <div className="grid gap-4 sm:grid-cols-3">
               {[
-                { label: "Live seekers", value: "480+" },
-                { label: "Active listings", value: "150+" },
-                { label: "Match confidence", value: "Up to 94%" },
+                { label: "Launch cities", value: "6" },
+                { label: "Fit tiers", value: "3" },
+                { label: "Hard dealbreakers", value: "6" },
               ].map((stat) => (
                 <Card key={stat.label} className="border-white/60 bg-white/85">
                   <CardContent className="flex flex-col gap-1 p-5">

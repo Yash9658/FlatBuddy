@@ -30,6 +30,8 @@ export function LoginPage() {
     try {
       const currentUser = await login(email, password);
       navigate(getPostAuthRoute(currentUser));
+    } catch {
+      // AuthContext already captures and displays the error message.
     } finally {
       setIsSubmitting(false);
     }
