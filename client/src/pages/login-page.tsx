@@ -78,6 +78,38 @@ export function LoginPage() {
               Google sign-in is currently unavailable. Please use email login.
             </p>
           ) : null}
+          <div className="rounded-2xl border border-dashed border-border bg-muted/40 p-4 text-sm">
+            <p className="font-medium text-foreground">Recruiter / Demo Accounts</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Available when seeded with <code>SEED_DEMO_DATA=true</code> (password:{" "}
+              <code>FlatBuddy123!</code>). Note: hosted Render free-tier backends may take ~30–50s to wake up on the
+              first request.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  clearError();
+                  setEmail("tenant@flatbuddy.dev");
+                  setPassword("FlatBuddy123!");
+                }}
+              >
+                Use Demo Tenant
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  clearError();
+                  setEmail("landlord@flatbuddy.dev");
+                  setPassword("FlatBuddy123!");
+                }}
+              >
+                Use Demo Landlord
+              </Button>
+            </div>
+          </div>
           <p className="text-sm text-muted-foreground">
             New here?{" "}
             <Link className="font-semibold text-primary" to="/register">

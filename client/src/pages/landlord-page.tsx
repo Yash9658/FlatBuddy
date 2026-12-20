@@ -15,7 +15,7 @@ import { useVisits } from "@/hooks/use-visits";
 import { apiFetch } from "@/lib/api";
 import { resolveAssetUrl } from "@/lib/constants";
 import { FREE_LANDLORD_ACTIVE_LISTING_LIMIT, hasActivePlan } from "@/lib/subscription";
-import type { PropertyType, UploadResponse } from "@/lib/types";
+import type { ListingStatus, PropertyItem, PropertyType, UploadResponse } from "@/lib/types";
 
 const propertyTypes: PropertyType[] = ["PRIVATE_ROOM", "SHARED_ROOM", "STUDIO", "FULL_FLAT", "PG"];
 
@@ -65,6 +65,13 @@ export function LandlordPage() {
   const [isSubmittingVerification, setIsSubmittingVerification] = useState(false);
   const [visitActionId, setVisitActionId] = useState<string | null>(null);
   const [visitMessages, setVisitMessages] = useState<Record<string, string>>({});
+  const [listingActionId, setListingActionId] = useState<string | null>(null);
+  const [editingListingId, setEditingListingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editRent, setEditRent] = useState("");
+  const [editDeposit, setEditDeposit] = useState("");
+  const [editAreaName, setEditAreaName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
 
   useEffect(() => {
     setVerificationDocumentUrl(user?.landlordVerificationDocumentUrl ?? "");
@@ -195,6 +202,96 @@ export function LandlordPage() {
       });
     } finally {
       setIsUploadingImage(false);
+    }
+  }
+
+  function startEditingListing(property: PropertyItem) {
+    setEditingListingId(property.id);
+    setEditTitle(property.title);
+    setEditRent(String(property.monthlyRent));
+    setEditDeposit(String(property.securityDeposit));
+    setEditAreaName(property.areaName);
+    setEditDescription(property.description);
+    setSubmissionMessage(null);
+  }
+
+  async function handleListingStatusChange(propertyId: string, status: ListingStatus) {
+    setListingActionId(propertyId);
+    setSubmissionMessage(null);
+
+    try {
+      await apiFetch(`/properties/${propertyId}`, {
+        method: "PATCH",
+        token: accessToken,
+        body: JSON.stringify({ status }),
+      });
+      setSubmissionMessage(`Listing updated to ${status.toLowerCase()}.`);
+      showToast({
+        title: "Listing updated",
+        description: `Status changed to ${status.toLowerCase()}.`,
+        variant: "success",
+      });
+      setRefreshKey((value) => value + 1);
+    } catch (updateError) {
+      const message = updateError instanceof Error ? updateError.message : "Unable to update listing.";
+      setSubmissionMessage(message);
+      showToast({ title: "Update failed", description: message, variant: "error" });
+    } finally {
+      setListingActionId(null);
+    }
+  }
+
+  async function handleSaveListingEdit(propertyId: string) {
+    setListingActionId(propertyId);
+    setSubmissionMessage(null);
+
+    try {
+      await apiFetch(`/properties/${propertyId}`, {
+        method: "PATCH",
+        token: accessToken,
+        body: JSON.stringify({
+          title: editTitle.trim(),
+          monthlyRent: Number(editRent),
+          securityDeposit: Number(editDeposit),
+          areaName: editAreaName.trim(),
+          description: editDescription.trim(),
+        }),
+      });
+      setEditingListingId(null);
+      setSubmissionMessage("Listing details saved.");
+      showToast({ title: "Listing saved", description: "Your changes are live.", variant: "success" });
+      setRefreshKey((value) => value + 1);
+    } catch (updateError) {
+      const message = updateError instanceof Error ? updateError.message : "Unable to save listing changes.";
+      setSubmissionMessage(message);
+      showToast({ title: "Save failed", description: message, variant: "error" });
+    } finally {
+      setListingActionId(null);
+    }
+  }
+
+  async function handleDeleteListing(propertyId: string, propertyTitle: string) {
+    if (!window.confirm(`Delete "${propertyTitle}" permanently? This cannot be undone.`)) {
+      return;
+    }
+
+    setListingActionId(propertyId);
+    setSubmissionMessage(null);
+
+    try {
+      await apiFetch(`/properties/${propertyId}`, {
+        method: "DELETE",
+        token: accessToken,
+      });
+      setSubmissionMessage("Listing deleted.");
+      showToast({ title: "Listing deleted", variant: "success" });
+      setRefreshKey((value) => value + 1);
+    } catch (deleteError) {
+      const message = deleteError instanceof Error ? deleteError.message : "Unable to delete listing.";
+      setSubmissionMessage(message);
+      showToast({ title: "Delete failed", description: message, variant: "error" });
+    } finally {
+      setListingActionId(null);
     }
   }
 
@@ -650,30 +747,136 @@ export function LandlordPage() {
             <CardContent className="grid gap-4">
               {error ? <p className="text-sm text-muted-foreground">{error}</p> : null}
               {isLoading ? <p className="text-sm text-muted-foreground">Loading your listings...</p> : null}
-              {properties.map((property) => (
-                <div key={property.id} className="rounded-2xl border border-border bg-white p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <p className="font-semibold">{property.title}</p>
-                      <p className="text-sm text-muted-foreground">
-                        {property.city.name} | {property.areaName}
-                      </p>
+              {properties.map((property) => {
+                const isEditing = editingListingId === property.id;
+                const isBusy = listingActionId === property.id;
+
+                return (
+                  <div key={property.id} className="rounded-2xl border border-border bg-white p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <p className="font-semibold">{property.title}</p>
+                        <p className="text-sm text-muted-foreground">
+                          {property.city.name} | {property.areaName}
+                        </p>
+                      </div>
+                      <Badge
+                        variant={
+                          property.status === "ACTIVE"
+                            ? "success"
+                            : property.status === "PAUSED"
+                              ? "warning"
+                              : "neutral"
+                        }
+                      >
+                        {property.status.toLowerCase()}
+                      </Badge>
                     </div>
-                    <Badge>{property.status.toLowerCase()}</Badge>
+                    {property.images[0]?.url ? (
+                      <img
+                        src={resolveAssetUrl(property.images[0].url)}
+                        alt={property.images[0].altText ?? property.title}
+                        className="mt-3 h-40 w-full rounded-2xl object-cover"
+                      />
+                    ) : null}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Badge variant="outline">Rs. {property.monthlyRent.toLocaleString("en-IN")}</Badge>
+                      <Badge variant="outline">{formatLabel(property.propertyType)}</Badge>
+                    </div>
+                    {isEditing ? (
+                      <div className="mt-4 grid gap-3 rounded-2xl bg-muted/40 p-3">
+                        <Input
+                          value={editTitle}
+                          onChange={(event) => setEditTitle(event.target.value)}
+                          placeholder="Listing title"
+                        />
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          <Input
+                            value={editAreaName}
+                            onChange={(event) => setEditAreaName(event.target.value)}
+                            placeholder="Area"
+                          />
+                          <Input
+                            type="number"
+                            value={editRent}
+                            onChange={(event) => setEditRent(event.target.value)}
+                            placeholder="Monthly rent"
+                          />
+                          <Input
+                            type="number"
+                            value={editDeposit}
+                            onChange={(event) => setEditDeposit(event.target.value)}
+                            placeholder="Deposit"
+                          />
+                        </div>
+                        <Textarea
+                          value={editDescription}
+                          onChange={(event) => setEditDescription(event.target.value)}
+                          placeholder="Description"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            disabled={isBusy}
+                            onClick={() => void handleSaveListingEdit(property.id)}
+                          >
+                            {isBusy ? "Saving..." : "Save changes"}
+                          </Button>
+                          <Button
+                            disabled={isBusy}
+                            variant="outline"
+                            onClick={() => setEditingListingId(null)}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-4 flex flex-wrap gap-2">
+                        <Button
+                          disabled={isBusy}
+                          variant="outline"
+                          onClick={() => startEditingListing(property)}
+                        >
+                          Edit
+                        </Button>
+                        {property.status !== "ACTIVE" ? (
+                          <Button
+                            disabled={isBusy}
+                            variant="outline"
+                            onClick={() => void handleListingStatusChange(property.id, "ACTIVE")}
+                          >
+                            Activate
+                          </Button>
+                        ) : (
+                          <Button
+                            disabled={isBusy}
+                            variant="outline"
+                            onClick={() => void handleListingStatusChange(property.id, "PAUSED")}
+                          >
+                            Pause
+                          </Button>
+                        )}
+                        {property.status !== "RENTED" ? (
+                          <Button
+                            disabled={isBusy}
+                            variant="outline"
+                            onClick={() => void handleListingStatusChange(property.id, "RENTED")}
+                          >
+                            Mark rented
+                          </Button>
+                        ) : null}
+                        <Button
+                          disabled={isBusy}
+                          variant="outline"
+                          onClick={() => void handleDeleteListing(property.id, property.title)}
+                        >
+                          Delete
+                        </Button>
+                      </div>
+                    )}
                   </div>
-                  {property.images[0]?.url ? (
-                    <img
-                      src={resolveAssetUrl(property.images[0].url)}
-                      alt={property.images[0].altText ?? property.title}
-                      className="mt-3 h-40 w-full rounded-2xl object-cover"
-                    />
-                  ) : null}
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <Badge variant="outline">Rs. {property.monthlyRent.toLocaleString("en-IN")}</Badge>
-                    <Badge variant="outline">{formatLabel(property.propertyType)}</Badge>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </CardContent>
           </Card>
 
@@ -691,7 +894,7 @@ export function LandlordPage() {
                     <div>
                       <p className="font-semibold">{visit.property.title}</p>
                       <p className="text-sm text-muted-foreground">
-                        {visit.requester.profile?.fullName ?? visit.requester.email} |{" "}
+                        {visit.requester.profile?.fullName ?? "Tenant"} |{" "}
                         {new Date(visit.requestedDate).toLocaleString("en-IN")}
                       </p>
                     </div>
@@ -708,22 +911,25 @@ export function LandlordPage() {
                       }))
                     }
                     placeholder="Optional message for the tenant"
+                    disabled={visit.status !== "PENDING"}
                   />
-                  <div className="mt-3 flex gap-3">
-                    <Button
-                      disabled={visitActionId === visit.id}
-                      onClick={() => void handleVisitAction(visit.id, "APPROVED")}
-                    >
-                      Approve
-                    </Button>
-                    <Button
-                      disabled={visitActionId === visit.id}
-                      onClick={() => void handleVisitAction(visit.id, "DECLINED")}
-                      variant="outline"
-                    >
-                      Decline
-                    </Button>
-                  </div>
+                  {visit.status === "PENDING" ? (
+                    <div className="mt-3 flex gap-3">
+                      <Button
+                        disabled={visitActionId === visit.id}
+                        onClick={() => void handleVisitAction(visit.id, "APPROVED")}
+                      >
+                        Approve
+                      </Button>
+                      <Button
+                        disabled={visitActionId === visit.id}
+                        onClick={() => void handleVisitAction(visit.id, "DECLINED")}
+                        variant="outline"
+                      >
+                        Decline
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </CardContent>

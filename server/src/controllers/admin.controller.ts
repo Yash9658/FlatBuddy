@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { ListingStatus, VerificationStatus } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
+import { CACHE_KEYS, deleteCacheByPattern } from "../lib/redis.js";
 
 const reportUpdateSchema = z.object({
   resolved: z.boolean(),
@@ -199,6 +200,11 @@ export async function updateAdminListing(req: Request, res: Response) {
     },
   });
 
+  await Promise.all([
+    deleteCacheByPattern(CACHE_KEYS.propertiesPattern),
+    deleteCacheByPattern(CACHE_KEYS.citiesPattern),
+  ]);
+
   return res.json(property);
 }
 
@@ -264,6 +270,11 @@ export async function updateAdminUserStatus(req: Request, res: Response) {
       },
     },
   });
+
+  await Promise.all([
+    deleteCacheByPattern(CACHE_KEYS.propertiesPattern),
+    deleteCacheByPattern(CACHE_KEYS.citiesPattern),
+  ]);
 
   return res.json(user);
 }

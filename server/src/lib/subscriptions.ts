@@ -9,34 +9,55 @@ const entitledStatuses: SubscriptionStatus[] = [
 export const FREE_TENANT_PENDING_REQUEST_LIMIT = 3;
 export const FREE_LANDLORD_ACTIVE_LISTING_LIMIT = 2;
 
+type SubscriptionEntitlementShape = {
+  status: SubscriptionStatus;
+  currentPeriodEnd?: Date | null;
+};
+
+type SubscriptionPlanShape = SubscriptionEntitlementShape & {
+  plan: SubscriptionPlan;
+};
+
+export function isSubscriptionEntitled(
+  subscription: SubscriptionEntitlementShape | null | undefined,
+  now = new Date(),
+) {
+  if (!subscription || !entitledStatuses.includes(subscription.status)) {
+    return false;
+  }
+
+  if (subscription.currentPeriodEnd && subscription.currentPeriodEnd <= now) {
+    return false;
+  }
+
+  return true;
+}
+
+export function hasPlanAccess(
+  subscription: SubscriptionPlanShape | null | undefined,
+  plan: SubscriptionPlan,
+  now = new Date(),
+) {
+  return Boolean(subscription && isSubscriptionEntitled(subscription, now) && subscription.plan === plan);
+}
+
 export async function getSubscriptionAccess(userId: string) {
   const subscription = await prisma.subscription.findUnique({
     where: { userId },
     select: {
       plan: true,
       status: true,
+      currentPeriodEnd: true,
     },
   });
 
-  const isEntitled = Boolean(subscription && entitledStatuses.includes(subscription.status));
+  const now = new Date();
+  const isEntitled = isSubscriptionEntitled(subscription, now);
 
   return {
     subscription,
     isEntitled,
-    hasTenantPro: hasPlanAccess(subscription, SubscriptionPlan.TENANT_PRO),
-    hasLandlordPro: hasPlanAccess(subscription, SubscriptionPlan.LANDLORD_PRO),
+    hasTenantPro: hasPlanAccess(subscription, SubscriptionPlan.TENANT_PRO, now),
+    hasLandlordPro: hasPlanAccess(subscription, SubscriptionPlan.LANDLORD_PRO, now),
   };
-}
-
-export function isSubscriptionEntitled(
-  subscription: { status: SubscriptionStatus } | null | undefined,
-) {
-  return Boolean(subscription && entitledStatuses.includes(subscription.status));
-}
-
-export function hasPlanAccess(
-  subscription: { status: SubscriptionStatus; plan: SubscriptionPlan } | null | undefined,
-  plan: SubscriptionPlan,
-) {
-  return Boolean(subscription && isSubscriptionEntitled(subscription) && subscription.plan === plan);
 }

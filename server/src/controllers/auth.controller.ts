@@ -235,23 +235,43 @@ export async function verifyEmail(req: Request, res: Response) {
 
   const storedToken = await prisma.emailVerificationToken.findUnique({
     where: { tokenHash },
-    include: { user: true },
+    select: {
+      id: true,
+      userId: true,
+      usedAt: true,
+      expiresAt: true,
+    },
   });
 
   if (!storedToken || storedToken.usedAt || storedToken.expiresAt < new Date()) {
     return res.status(400).json({ message: "Verification link is invalid or expired." });
   }
 
-  await prisma.$transaction([
-    prisma.emailVerificationToken.update({
-      where: { id: storedToken.id },
+  const verified = await prisma.$transaction(async (transaction) => {
+    const claimed = await transaction.emailVerificationToken.updateMany({
+      where: {
+        id: storedToken.id,
+        usedAt: null,
+        expiresAt: { gt: new Date() },
+      },
       data: { usedAt: new Date() },
-    }),
-    prisma.user.update({
+    });
+
+    if (claimed.count !== 1) {
+      return false;
+    }
+
+    await transaction.user.update({
       where: { id: storedToken.userId },
       data: { isEmailVerified: true },
-    }),
-  ]);
+    });
+
+    return true;
+  });
+
+  if (!verified) {
+    return res.status(400).json({ message: "Verification link is invalid or expired." });
+  }
 
   return res.json({ message: "Email verified successfully. You can now log in." });
 }
@@ -286,36 +306,84 @@ export async function refreshSession(req: Request, res: Response) {
 
   try {
     const payload = verifyRefreshToken(token);
+    const tokenHash = hashToken(token);
     const stored = await prisma.refreshToken.findFirst({
       where: {
         userId: payload.sub,
-        tokenHash: hashToken(token),
-        revokedAt: null,
+        tokenHash,
       },
       include: {
         user: true,
       },
     });
 
-    if (!stored || stored.expiresAt < new Date()) {
+    if (!stored) {
+      return res.status(401).json({ message: "Refresh token is no longer valid." });
+    }
+
+    // Reuse detection: a previously rotated/revoked token was replayed, so revoke all active sessions.
+    if (stored.revokedAt) {
+      await prisma.refreshToken.updateMany({
+        where: {
+          userId: payload.sub,
+          revokedAt: null,
+        },
+        data: { revokedAt: new Date() },
+      });
+      res.clearCookie(refreshCookieName, getRefreshCookieOptions());
+      return res.status(401).json({ message: "Refresh token reuse detected. Please log in again." });
+    }
+
+    if (stored.expiresAt < new Date()) {
+      await prisma.refreshToken.updateMany({
+        where: { id: stored.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      res.clearCookie(refreshCookieName, getRefreshCookieOptions());
       return res.status(401).json({ message: "Refresh token is no longer valid." });
     }
 
     if (stored.user.isSuspended) {
-      await prisma.refreshToken.update({
-        where: { id: stored.id },
+      await prisma.refreshToken.updateMany({
+        where: { userId: stored.user.id, revokedAt: null },
         data: { revokedAt: new Date() },
       });
       res.clearCookie(refreshCookieName, getRefreshCookieOptions());
       return res.status(403).json({ message: buildSuspendedMessage(stored.user.suspensionReason) });
     }
 
-    await prisma.refreshToken.update({
-      where: { id: stored.id },
-      data: { revokedAt: new Date() },
+    const { accessToken, refreshToken } = buildAuthResponse(stored.user);
+
+    const rotated = await prisma.$transaction(async (transaction) => {
+      const revoked = await transaction.refreshToken.updateMany({
+        where: { id: stored.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+
+      if (revoked.count !== 1) {
+        return false;
+      }
+
+      await transaction.refreshToken.create({
+        data: {
+          userId: stored.user.id,
+          tokenHash: hashToken(refreshToken),
+          expiresAt: getRefreshExpiryDate(),
+        },
+      });
+
+      return true;
     });
 
-    const { accessToken, refreshToken } = buildAuthResponse(stored.user);
+    if (!rotated) {
+      await prisma.refreshToken.updateMany({
+        where: { userId: stored.user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      res.clearCookie(refreshCookieName, getRefreshCookieOptions());
+      return res.status(401).json({ message: "Refresh token is no longer valid." });
+    }
+
     const currentUser = await syncProfileCompletionIfNeeded(stored.user.id);
 
     if (!currentUser) {
@@ -323,7 +391,6 @@ export async function refreshSession(req: Request, res: Response) {
       return res.status(401).json({ message: "User account was not found." });
     }
 
-    await persistRefreshToken(stored.user.id, refreshToken);
     res.cookie(refreshCookieName, refreshToken, getRefreshCookieOptions());
 
     return res.json({

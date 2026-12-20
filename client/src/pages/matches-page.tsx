@@ -1,4 +1,4 @@
-import { MapPin, Search, Sparkles, Users } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Home, MapPin, Search, Sparkles, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
@@ -13,7 +13,7 @@ import { useMatches } from "@/hooks/use-matches";
 import { useSavedUsers } from "@/hooks/use-saved";
 import { apiFetch } from "@/lib/api";
 import { FREE_TENANT_PENDING_REQUEST_LIMIT, hasActivePlan } from "@/lib/subscription";
-import type { ConnectionItem, OccupationType } from "@/lib/types";
+import type { ConnectionItem, FitTier, MatchSortOption, OccupationType } from "@/lib/types";
 
 const occupationOptions: Array<{ label: string; value: OccupationType | "" }> = [
   { label: "Any occupation", value: "" },
@@ -23,7 +23,11 @@ const occupationOptions: Array<{ label: string; value: OccupationType | "" }> = 
   { label: "Other", value: "OTHER" },
 ];
 
-const compatibilityOptions = [0, 50, 60, 70, 80, 90];
+const fitTierMeta: Record<FitTier, { label: string; variant: "success" | "default" | "warning" }> = {
+  EXACT_FIT: { label: "Exact fit", variant: "success" },
+  GOOD_FIT: { label: "Good fit", variant: "default" },
+  HAS_TRADEOFFS: { label: "Has trade-offs", variant: "warning" },
+};
 
 export function MatchesPage() {
   const { accessToken, user } = useAuth();
@@ -33,18 +37,21 @@ export function MatchesPage() {
   const [savedRefreshKey, setSavedRefreshKey] = useState(0);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [pendingUserId, setPendingUserId] = useState<string | null>(null);
-  const [minCompatibility, setMinCompatibility] = useState(0);
+  const [minFitTier, setMinFitTier] = useState<FitTier | "">("");
   const [occupation, setOccupation] = useState<OccupationType | "">("");
   const [interest, setInterest] = useState("");
+  const [onlySharedProperties, setOnlySharedProperties] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
-  const [sortBy, setSortBy] = useState<"compatibility" | "budget" | "city">("compatibility");
+  const [sortBy, setSortBy] = useState<MatchSortOption>("best_fit");
   const { connections } = useConnections(accessToken, refreshKey);
   const { items: savedUsers } = useSavedUsers(accessToken, savedRefreshKey);
   const hasTenantPro = user?.role === "ADMIN" || hasActivePlan(user, "TENANT_PRO");
   const { matches, isLoading, error } = useMatches(accessToken, {
-    minCompatibility: hasTenantPro && minCompatibility > 0 ? minCompatibility : undefined,
+    minFitTier: hasTenantPro && minFitTier ? minFitTier : undefined,
     occupation: hasTenantPro && occupation ? occupation : undefined,
     interest: hasTenantPro ? interest : undefined,
+    onlySharedProperties,
+    sortBy,
   });
   const pendingSentCount = connections.filter(
     (connection) => connection.sender.id === user?.id && connection.status === "PENDING",
@@ -73,15 +80,13 @@ export function MatchesPage() {
 
   const filteredMatches = useMemo(() => {
     const normalizedSearch = searchTerm.trim().toLowerCase();
+    if (!normalizedSearch) {
+      return matches;
+    }
 
-    const filtered = matches.filter((match) => {
-      if (!normalizedSearch) {
-        return true;
-      }
-
+    return matches.filter((match) => {
       const haystack = [
         match.user.profile?.fullName,
-        match.user.email,
         match.user.profile?.preferredArea,
         match.user.profile?.targetCity?.name,
         ...(match.user.preference?.interests ?? []),
@@ -92,32 +97,33 @@ export function MatchesPage() {
 
       return haystack.includes(normalizedSearch);
     });
-
-    const sorted = [...filtered];
-    sorted.sort((left, right) => {
-      if (sortBy === "budget") {
-        return (left.user.profile?.budgetMin ?? 0) - (right.user.profile?.budgetMin ?? 0);
-      }
-
-      if (sortBy === "city") {
-        return (left.user.profile?.targetCity?.name ?? "").localeCompare(right.user.profile?.targetCity?.name ?? "");
-      }
-
-      return right.compatibilityScore - left.compatibilityScore;
-    });
-
-    return sorted;
-  }, [matches, searchTerm, sortBy]);
+  }, [matches, searchTerm]);
 
   const acceptedConnectionsCount = connections.filter((connection) => connection.status === "ACCEPTED").length;
-  const highCompatibilityCount = filteredMatches.filter((match) => match.compatibilityScore >= 80).length;
+  const exactFitCount = filteredMatches.filter((match) => match.fitTier === "EXACT_FIT").length;
+
+  useEffect(() => {
+    if (!socket) {
+      return;
+    }
+
+    const handleConnectionUpdate = (_connection: ConnectionItem) => {
+      setRefreshKey((value) => value + 1);
+    };
+
+    socket.on("connection:update", handleConnectionUpdate);
+
+    return () => {
+      socket.off("connection:update", handleConnectionUpdate);
+    };
+  }, [socket]);
 
   if (!user || !accessToken) {
     return (
       <Card>
         <CardHeader>
           <CardTitle>Login to see tenant partner matches</CardTitle>
-          <CardDescription>Your city and lifestyle settings unlock the partner finder.</CardDescription>
+          <CardDescription>Your city, dealbreakers, and lifestyle preferences unlock the partner finder.</CardDescription>
         </CardHeader>
         <CardContent>
           <Link className={buttonVariants()} to="/login">
@@ -191,31 +197,16 @@ export function MatchesPage() {
     }
   }
 
-  useEffect(() => {
-    if (!socket) {
-      return;
-    }
-
-    const handleConnectionUpdate = (_connection: ConnectionItem) => {
-      setRefreshKey((value) => value + 1);
-    };
-
-    socket.on("connection:update", handleConnectionUpdate);
-
-    return () => {
-      socket.off("connection:update", handleConnectionUpdate);
-    };
-  }, [socket]);
-
   return (
     <div className="flex flex-col gap-8">
       <div className="flex flex-col gap-3">
         <span className="text-sm font-semibold uppercase tracking-[0.24em] text-primary">Partner Finder</span>
         <h1 className="text-3xl font-semibold tracking-tight">
-          People in your target city who fit your budget and vibe
+          People in your target city grouped by real fit, not magic scores
         </h1>
         <p className="max-w-3xl text-base leading-7 text-muted-foreground">
-          FlatBuddy ranks these matches using city, rent overlap, area preference, food habits, and shared interests.
+          FlatBuddy filters out mutual dealbreakers first, then buckets eligible roommates into Exact fit, Good fit,
+          or Has trade-offs with transparent alignment and conflict details—plus shared saved listings.
         </p>
       </div>
 
@@ -227,14 +218,17 @@ export function MatchesPage() {
             </p>
             <p className="text-sm text-muted-foreground">
               {hasTenantPro
-                ? "Advanced match filters and compatibility insights are unlocked for your account."
-                : `You can keep up to ${FREE_TENANT_PENDING_REQUEST_LIMIT} pending partner requests at a time.`}
+                ? "Advanced filters, aligned breakdowns, and shared saved listing details are unlocked."
+                : `You can keep up to ${FREE_TENANT_PENDING_REQUEST_LIMIT} pending partner requests. Trade-off warnings are always shown.`}
             </p>
           </div>
           <div className="flex items-center gap-3">
             <Badge variant={hasTenantPro ? "success" : "outline"}>
               {pendingSentCount}/{hasTenantPro ? "Unlimited" : FREE_TENANT_PENDING_REQUEST_LIMIT} pending
             </Badge>
+            <Link className={buttonVariants({ variant: "outline" })} to="/profile">
+              Manage dealbreakers
+            </Link>
             {!hasTenantPro ? (
               <Link className={buttonVariants({ variant: "outline" })} to="/pricing">
                 Upgrade
@@ -251,7 +245,7 @@ export function MatchesPage() {
               <Users className="size-5" />
             </div>
             <div>
-              <p className="text-sm text-muted-foreground">Visible matches</p>
+              <p className="text-sm text-muted-foreground">Eligible matches</p>
               <p className="text-2xl font-semibold">{filteredMatches.length}</p>
             </div>
           </CardContent>
@@ -262,8 +256,8 @@ export function MatchesPage() {
               <Sparkles className="size-5" />
             </div>
             <div>
-              <p className="text-sm text-muted-foreground">80%+ compatible</p>
-              <p className="text-2xl font-semibold">{highCompatibilityCount}</p>
+              <p className="text-sm text-muted-foreground">Exact fit (0 trade-offs)</p>
+              <p className="text-2xl font-semibold">{exactFitCount}</p>
             </div>
           </CardContent>
         </Card>
@@ -283,7 +277,7 @@ export function MatchesPage() {
       </div>
 
       <Card>
-        <CardContent className="grid gap-4 p-6 lg:grid-cols-[1.1fr_220px_220px_1fr_220px]">
+        <CardContent className="grid gap-4 p-6 lg:grid-cols-[1.1fr_200px_200px_1fr_200px]">
           <label className="flex flex-col gap-2 text-sm font-medium">
             Search matches
             <div className="relative">
@@ -297,18 +291,16 @@ export function MatchesPage() {
             </div>
           </label>
           <label className="flex flex-col gap-2 text-sm font-medium">
-            Minimum compatibility
+            Fit tier
             <select
-              value={minCompatibility}
-              onChange={(event) => setMinCompatibility(Number(event.target.value))}
+              value={minFitTier}
+              onChange={(event) => setMinFitTier(event.target.value as FitTier | "")}
               disabled={!hasTenantPro}
               className="flex h-11 w-full rounded-xl border border-input bg-white px-4 py-2 text-sm outline-none transition focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:bg-muted"
             >
-              {compatibilityOptions.map((value) => (
-                <option key={value} value={value}>
-                  {value === 0 ? "Any score" : `${value}% and above`}
-                </option>
-              ))}
+              <option value="">All eligible fits</option>
+              <option value="EXACT_FIT">Exact fit only</option>
+              <option value="GOOD_FIT">Good fit & above</option>
             </select>
           </label>
           <label className="flex flex-col gap-2 text-sm font-medium">
@@ -339,13 +331,22 @@ export function MatchesPage() {
             Sort by
             <select
               value={sortBy}
-              onChange={(event) => setSortBy(event.target.value as typeof sortBy)}
+              onChange={(event) => setSortBy(event.target.value as MatchSortOption)}
               className="flex h-11 w-full rounded-xl border border-input bg-white px-4 py-2 text-sm outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <option value="compatibility">Highest compatibility</option>
-              <option value="budget">Lowest budget first</option>
-              <option value="city">City name</option>
+              <option value="best_fit">Best fit tier</option>
+              <option value="budget_overlap">Strongest budget overlap</option>
+              <option value="move_in">Closest move-in date</option>
+              <option value="recent">Recently active</option>
             </select>
+          </label>
+          <label className="flex items-center gap-3 text-sm font-medium lg:col-span-5">
+            <input
+              type="checkbox"
+              checked={onlySharedProperties}
+              onChange={(event) => setOnlySharedProperties(event.target.checked)}
+            />
+            Only show tenants who saved at least one listing I saved
           </label>
         </CardContent>
       </Card>
@@ -356,9 +357,9 @@ export function MatchesPage() {
       {!isLoading && filteredMatches.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col gap-3 p-6">
-            <p className="font-semibold">No matches fit the current filters.</p>
+            <p className="font-semibold">No eligible matches fit the current filters.</p>
             <p className="text-sm text-muted-foreground">
-              Try clearing the search or widening the compatibility and occupation filters.
+              Try clearing search, disabling shared-listing filtering, or reviewing your strict dealbreakers in Profile.
             </p>
           </CardContent>
         </Card>
@@ -368,19 +369,28 @@ export function MatchesPage() {
         {filteredMatches.map((match) => {
           const existingConnection = connectionLookup.get(match.user.id);
           const visibleInterests = (match.user.preference?.interests ?? []).slice(0, 3);
+          const tier = fitTierMeta[match.fitTier];
 
           return (
             <Card key={match.user.id}>
               <CardHeader>
-                <CardTitle>{match.user.profile?.fullName ?? match.user.email}</CardTitle>
+                <CardTitle>{match.user.profile?.fullName ?? "FlatBuddy tenant"}</CardTitle>
                 <CardDescription>
                   {formatLabel(match.user.profile?.occupation ?? "OTHER")} |{" "}
                   {match.user.profile?.targetCity?.name ?? "Target city not set"}
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-4">
-                <div className="flex items-center justify-between gap-3">
-                  <Badge variant="success">{match.compatibilityScore}% compatibility</Badge>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant={tier.variant}>{tier.label}</Badge>
+                    {match.sharedSavedPropertyCount > 0 ? (
+                      <Badge variant="outline">
+                        <Home className="mr-1 size-3" />
+                        {match.sharedSavedPropertyCount} shared listing{match.sharedSavedPropertyCount > 1 ? "s" : ""}
+                      </Badge>
+                    ) : null}
+                  </div>
                   <Badge variant="outline">
                     Rs. {match.user.profile?.budgetMin ?? 0} - Rs. {match.user.profile?.budgetMax ?? 0}
                   </Badge>
@@ -399,9 +409,19 @@ export function MatchesPage() {
                       {match.user.profile?.moveInDate
                         ? new Date(match.user.profile.moveInDate).toLocaleDateString("en-IN")
                         : "Still deciding"}
+                      {match.moveInGapDays !== null ? ` (${match.moveInGapDays}d gap)` : ""}
                     </p>
                   </div>
                 </div>
+                {match.budgetOverlapRange ? (
+                  <p className="text-xs text-muted-foreground">
+                    Budget overlap:{" "}
+                    <span className="font-medium text-foreground">
+                      Rs. {match.budgetOverlapRange.min.toLocaleString("en-IN")} – Rs.{" "}
+                      {match.budgetOverlapRange.max.toLocaleString("en-IN")}
+                    </span>
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap gap-2">
                   {visibleInterests.map((matchInterest) => (
                     <Badge key={matchInterest} variant="outline">
@@ -414,13 +434,31 @@ export function MatchesPage() {
                     </Badge>
                   ) : null}
                 </div>
-                {hasTenantPro && match.insights?.length ? (
-                  <div className="rounded-2xl bg-muted/40 p-4 text-sm text-muted-foreground">
-                    <p className="mb-2 font-medium text-foreground">Compatibility insights</p>
+                {hasTenantPro && match.aligned.length > 0 ? (
+                  <div className="rounded-2xl bg-emerald-50/70 p-4 text-sm text-muted-foreground">
+                    <p className="mb-2 flex items-center gap-1.5 font-medium text-emerald-900">
+                      <CheckCircle2 className="size-4" />
+                      Why it aligns
+                    </p>
                     <div className="flex flex-wrap gap-2">
-                      {match.insights.map((insight) => (
-                        <Badge key={`${match.user.id}-${insight}`} variant="outline">
-                          {insight}
+                      {match.aligned.map((item) => (
+                        <Badge key={`${match.user.id}-a-${item.label}`} variant="success">
+                          {item.label}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                {match.tradeoffs.length > 0 ? (
+                  <div className="rounded-2xl bg-amber-50/80 p-4 text-sm text-muted-foreground">
+                    <p className="mb-2 flex items-center gap-1.5 font-medium text-amber-900">
+                      <AlertTriangle className="size-4" />
+                      Trade-offs to know
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {match.tradeoffs.map((item) => (
+                        <Badge key={`${match.user.id}-t-${item.label}`} variant="warning">
+                          {item.label}
                         </Badge>
                       ))}
                     </div>

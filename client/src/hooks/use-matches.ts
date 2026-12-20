@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
-import type { MatchItem, OccupationType } from "@/lib/types";
+import type { FitTier, MatchItem, MatchSortOption, OccupationType } from "@/lib/types";
 
 type MatchFilters = {
-  minCompatibility?: number;
+  minFitTier?: FitTier;
   occupation?: OccupationType;
   interest?: string;
+  onlySharedProperties?: boolean;
+  sortBy?: MatchSortOption;
 };
 
 export function useMatches(token: string | null, filters: MatchFilters = {}) {
@@ -28,9 +30,11 @@ export function useMatches(token: string | null, filters: MatchFilters = {}) {
 
         const response = await apiFetch<MatchItem[]>(
           `/matches${buildQueryString({
-            minCompatibility: filters.minCompatibility?.toString(),
+            minFitTier: filters.minFitTier,
             occupation: filters.occupation,
             interest: filters.interest?.trim() || undefined,
+            onlySharedProperties: filters.onlySharedProperties ? "true" : undefined,
+            sortBy: filters.sortBy,
           })}`,
           {
             method: "GET",
@@ -57,7 +61,7 @@ export function useMatches(token: string | null, filters: MatchFilters = {}) {
     return () => {
       ignore = true;
     };
-  }, [filters.interest, filters.minCompatibility, filters.occupation, token]);
+  }, [filters.interest, filters.minFitTier, filters.occupation, filters.onlySharedProperties, filters.sortBy, token]);
 
   return {
     matches,

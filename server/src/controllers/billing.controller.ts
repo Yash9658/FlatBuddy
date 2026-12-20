@@ -4,6 +4,7 @@ import Stripe from "stripe";
 import { z } from "zod";
 import { env } from "../config/env.js";
 import { prisma } from "../lib/prisma.js";
+import { CACHE_KEYS, deleteCacheByPattern } from "../lib/redis.js";
 import { getStripeClient } from "../lib/stripe.js";
 
 const checkoutSchema = z.object({
@@ -259,28 +260,60 @@ export async function handleStripeWebhook(req: Request, res: Response) {
     });
   }
 
-  switch (event.type) {
-    case "checkout.session.completed": {
-      const session = event.data.object as Stripe.Checkout.Session;
-
-      if (session.mode === "subscription" && typeof session.subscription === "string") {
-        const subscription = await stripe.subscriptions.retrieve(session.subscription);
-        await syncSubscriptionRecord(subscription, {
-          fallbackPlan: parsePlan(session.metadata?.plan),
-          fallbackUserId: session.client_reference_id ?? session.metadata?.userId ?? undefined,
-        });
+  // Idempotency guard: ignore duplicate Stripe event deliveries.
+  const recorded = await prisma.stripeWebhookEvent
+    .create({
+      data: {
+        id: event.id,
+        eventType: event.type,
+      },
+    })
+    .then(() => true)
+    .catch((error: unknown) => {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error as { code?: string }).code === "P2002"
+      ) {
+        return false;
       }
-      break;
+      throw error;
+    });
+
+  if (!recorded) {
+    return res.json({ received: true, duplicate: true });
+  }
+
+  try {
+    switch (event.type) {
+      case "checkout.session.completed": {
+        const session = event.data.object as Stripe.Checkout.Session;
+
+        if (session.mode === "subscription" && typeof session.subscription === "string") {
+          const subscription = await stripe.subscriptions.retrieve(session.subscription);
+          await syncSubscriptionRecord(subscription, {
+            fallbackPlan: parsePlan(session.metadata?.plan),
+            fallbackUserId: session.client_reference_id ?? session.metadata?.userId ?? undefined,
+            eventCreated: event.created,
+          });
+        }
+        break;
+      }
+      case "customer.subscription.created":
+      case "customer.subscription.updated":
+      case "customer.subscription.deleted": {
+        const subscription = event.data.object as Stripe.Subscription;
+        await syncSubscriptionRecord(subscription, { eventCreated: event.created });
+        break;
+      }
+      default:
+        break;
     }
-    case "customer.subscription.created":
-    case "customer.subscription.updated":
-    case "customer.subscription.deleted": {
-      const subscription = event.data.object as Stripe.Subscription;
-      await syncSubscriptionRecord(subscription);
-      break;
-    }
-    default:
-      break;
+  } catch (error) {
+    // Allow Stripe to retry if downstream processing failed.
+    await prisma.stripeWebhookEvent.deleteMany({ where: { id: event.id } });
+    throw error;
   }
 
   return res.json({ received: true });
@@ -291,6 +324,7 @@ async function syncSubscriptionRecord(
   options: {
     fallbackUserId?: string;
     fallbackPlan?: SubscriptionPlan | null;
+    eventCreated?: number;
   } = {},
 ) {
   const customerId =
@@ -305,8 +339,19 @@ async function syncSubscriptionRecord(
     select: {
       userId: true,
       plan: true,
+      lastStripeEventCreated: true,
     },
   });
+
+  // Ordering guard: skip older out-of-order events so a delayed update never resurrects a canceled plan.
+  if (
+    options.eventCreated !== undefined &&
+    existing?.lastStripeEventCreated !== null &&
+    existing?.lastStripeEventCreated !== undefined &&
+    options.eventCreated < existing.lastStripeEventCreated
+  ) {
+    return;
+  }
 
   const resolvedUserId = subscription.metadata.userId || existing?.userId || options.fallbackUserId;
   if (!resolvedUserId) {
@@ -322,6 +367,8 @@ async function syncSubscriptionRecord(
     return;
   }
 
+  const lastStripeEventCreated = options.eventCreated ?? existing?.lastStripeEventCreated ?? null;
+
   await prisma.subscription.upsert({
     where: { userId: resolvedUserId },
     update: {
@@ -333,6 +380,7 @@ async function syncSubscriptionRecord(
       currentPeriodEnd: toDate(currentPeriodEnd),
       cancelAtPeriodEnd: subscription.cancel_at_period_end,
       canceledAt: toDate(subscription.canceled_at),
+      lastStripeEventCreated,
     },
     create: {
       userId: resolvedUserId,
@@ -344,8 +392,16 @@ async function syncSubscriptionRecord(
       currentPeriodEnd: toDate(currentPeriodEnd),
       cancelAtPeriodEnd: subscription.cancel_at_period_end,
       canceledAt: toDate(subscription.canceled_at),
+      lastStripeEventCreated,
     },
   });
+
+  if (resolvedPlan === SubscriptionPlan.LANDLORD_PRO) {
+    await Promise.all([
+      deleteCacheByPattern(CACHE_KEYS.propertiesPattern),
+      deleteCacheByPattern(CACHE_KEYS.citiesPattern),
+    ]);
+  }
 }
 
 function parsePlan(value: string | null | undefined): SubscriptionPlan | null {

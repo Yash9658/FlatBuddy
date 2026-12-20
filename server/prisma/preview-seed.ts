@@ -5,6 +5,14 @@ import {
   OccupationType,
   PrismaClient,
 } from "@prisma/client";
+import { buildConnectionPairKey } from "../src/utils/pair-key.js";
+
+function daysFromNow(days: number) {
+  const date = new Date();
+  date.setUTCHours(10, 0, 0, 0);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date;
+}
 
 const previewUsersByCity = {
   pune: [
@@ -14,7 +22,7 @@ const previewUsersByCity = {
       preferredArea: "Viman Nagar",
       budgetMin: 11000,
       budgetMax: 14500,
-      moveInDate: new Date("2026-04-18T00:00:00.000Z"),
+      moveInDate: daysFromNow(18),
       occupation: OccupationType.WORKING_PROFESSIONAL,
       bio: "Product designer looking for a calm, tidy shared apartment near work and cafes.",
       interests: ["Design", "Pilates", "Coffee walks"],
@@ -27,7 +35,7 @@ const previewUsersByCity = {
       preferredArea: "Hinjewadi",
       budgetMin: 9000,
       budgetMax: 13000,
-      moveInDate: new Date("2026-04-12T00:00:00.000Z"),
+      moveInDate: daysFromNow(12),
       occupation: OccupationType.WORKING_PROFESSIONAL,
       bio: "Software engineer open to teaming up for a budget-friendly flat close to the tech corridor.",
       interests: ["Badminton", "Coding", "Street food"],
@@ -40,7 +48,7 @@ const previewUsersByCity = {
       preferredArea: "Kothrud",
       budgetMin: 10000,
       budgetMax: 12500,
-      moveInDate: new Date("2026-04-22T00:00:00.000Z"),
+      moveInDate: daysFromNow(22),
       occupation: OccupationType.STUDENT,
       bio: "MBA student hoping to form a small, reliable flatmate circle before finalizing a place.",
       interests: ["Reading", "Yoga", "Movie nights"],
@@ -55,7 +63,7 @@ const previewUsersByCity = {
       preferredArea: "Dwarka",
       budgetMin: 9000,
       budgetMax: 12000,
-      moveInDate: new Date("2026-04-16T00:00:00.000Z"),
+      moveInDate: daysFromNow(16),
       occupation: OccupationType.STUDENT,
       bio: "UPSC aspirant searching for a quiet, respectful setup near metro connectivity.",
       interests: ["Reading", "Morning walks", "Podcasts"],
@@ -68,7 +76,7 @@ const previewUsersByCity = {
       preferredArea: "Mukherjee Nagar",
       budgetMin: 8000,
       budgetMax: 11500,
-      moveInDate: new Date("2026-04-10T00:00:00.000Z"),
+      moveInDate: daysFromNow(10),
       occupation: OccupationType.WORKING_PROFESSIONAL,
       bio: "Analyst looking for one or two dependable flatmates and a place with easy commute options.",
       interests: ["Football", "Finance", "Cooking"],
@@ -81,7 +89,7 @@ const previewUsersByCity = {
       preferredArea: "Saket",
       budgetMin: 12000,
       budgetMax: 15500,
-      moveInDate: new Date("2026-04-21T00:00:00.000Z"),
+      moveInDate: daysFromNow(21),
       occupation: OccupationType.WORKING_PROFESSIONAL,
       bio: "Marketing associate interested in a clean, social apartment and quick landlord coordination.",
       interests: ["Music", "Gym", "Cafes"],
@@ -162,7 +170,7 @@ export async function seedPreviewMarketplaceActivity(prisma: PrismaClient, previ
           user.profile?.preferredArea || previewUsersByCity[targetCitySlug][0].preferredArea,
         budgetMin: user.profile?.budgetMin ?? 9000,
         budgetMax: user.profile?.budgetMax ?? 14000,
-        moveInDate: user.profile?.moveInDate ?? new Date("2026-04-20T00:00:00.000Z"),
+        moveInDate: user.profile?.moveInDate ?? daysFromNow(20),
         bio:
           user.profile?.bio || "Looking for a dependable flatmate and a budget-safe rental setup.",
         occupation: user.profile?.occupation ?? OccupationType.WORKING_PROFESSIONAL,
@@ -294,7 +302,7 @@ export async function seedPreviewMarketplaceActivity(prisma: PrismaClient, previ
       await prisma.visitRequest.update({
         where: { id: existingVisit.id },
         data: {
-          requestedDate: new Date("2026-04-12T10:00:00.000Z"),
+          requestedDate: daysFromNow(12),
           note: "Can we schedule a quick walkthrough this weekend?",
           status: "APPROVED",
           landlordMessage: "Confirmed for Saturday morning. Please carry an ID proof.",
@@ -305,7 +313,7 @@ export async function seedPreviewMarketplaceActivity(prisma: PrismaClient, previ
         data: {
           requesterId: user.id,
           propertyId: property.id,
-          requestedDate: new Date("2026-04-12T10:00:00.000Z"),
+          requestedDate: daysFromNow(12),
           note: "Can we schedule a quick walkthrough this weekend?",
           status: "APPROVED",
           landlordMessage: "Confirmed for Saturday morning. Please carry an ID proof.",
@@ -524,10 +532,13 @@ async function ensureConnection(
     status: "PENDING" | "ACCEPTED";
   },
 ) {
+  const pairKey = buildConnectionPairKey(input.senderId, input.receiverId);
   const existing = await prisma.connectionRequest.findFirst({
     where: {
-      senderId: input.senderId,
-      receiverId: input.receiverId,
+      OR: [
+        { pairKey },
+        { senderId: input.senderId, receiverId: input.receiverId },
+      ],
     },
     select: { id: true },
   });
@@ -535,13 +546,13 @@ async function ensureConnection(
   if (existing) {
     return prisma.connectionRequest.update({
       where: { id: existing.id },
-      data: input,
+      data: { ...input, pairKey },
       select: { id: true },
     });
   }
 
   return prisma.connectionRequest.create({
-    data: input,
+    data: { ...input, pairKey },
     select: { id: true },
   });
 }

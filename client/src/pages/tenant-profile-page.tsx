@@ -1,6 +1,16 @@
 import { useMemo, useState } from "react";
-import { Briefcase, CalendarDays, HeartHandshake, MapPinned, MessageSquare, UsersRound } from "lucide-react";
+import {
+  AlertTriangle,
+  Briefcase,
+  CalendarDays,
+  CheckCircle2,
+  HeartHandshake,
+  MapPinned,
+  MessageSquare,
+  UsersRound,
+} from "lucide-react";
 import { Link, useParams } from "react-router-dom";
+import { ReportButton } from "@/components/report-form";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,6 +19,13 @@ import { useToast } from "@/context/toast-context";
 import { useSavedUsers } from "@/hooks/use-saved";
 import { useTenantProfileDetail } from "@/hooks/use-tenant-profile-detail";
 import { apiFetch } from "@/lib/api";
+import type { FitTier } from "@/lib/types";
+
+const fitTierLabels: Record<FitTier, string> = {
+  EXACT_FIT: "Exact fit",
+  GOOD_FIT: "Good fit",
+  HAS_TRADEOFFS: "Has trade-offs",
+};
 
 export function TenantProfilePage() {
   const { id } = useParams();
@@ -145,9 +162,9 @@ export function TenantProfilePage() {
     <div className="flex flex-col gap-8">
       <div className="flex flex-col gap-3">
         <span className="text-sm font-semibold uppercase tracking-[0.24em] text-primary">Tenant Profile</span>
-        <h1 className="text-3xl font-semibold tracking-tight">{tenant.profile?.fullName ?? tenant.email}</h1>
+        <h1 className="text-3xl font-semibold tracking-tight">{tenant.profile?.fullName ?? "FlatBuddy tenant"}</h1>
         <p className="max-w-3xl text-base leading-7 text-muted-foreground">
-          Dive deeper into compatibility, lifestyle, and rental-search context before you send a request.
+          Review exact alignment, trade-offs, and shared-living context before sending a request.
         </p>
       </div>
 
@@ -239,29 +256,74 @@ export function TenantProfilePage() {
 
           <Card>
             <CardHeader>
-              <CardTitle>Compatibility signals</CardTitle>
-              <CardDescription>These are derived from the same matching logic used in FlatBuddy partner search.</CardDescription>
+              <CardTitle>Fit & trade-off signals</CardTitle>
+              <CardDescription>Derived from the same constraint-first engine used in partner search.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4">
               <div className="grid gap-4 md:grid-cols-3">
-                <MetricCard label="Compatibility" value={`${detail.compatibilityScore}%`} />
-                <MetricCard label="Shared groups" value={String(detail.sharedGroups.length)} />
+                <MetricCard label="Fit tier" value={fitTierLabels[detail.fitTier]} />
+                <MetricCard label="Shared listings" value={String(detail.sharedSavedPropertyCount)} />
                 <MetricCard
                   label="Move-in gap"
                   value={detail.moveInGapDays === null ? "Flexible" : `${detail.moveInGapDays} days`}
                 />
               </div>
-              <div className="flex flex-wrap gap-2">
-                {detail.insights.length > 0 ? (
-                  detail.insights.map((insight) => (
-                    <Badge key={insight} variant="outline">
-                      {insight}
-                    </Badge>
-                  ))
-                ) : (
-                  <p className="text-sm text-muted-foreground">No additional compatibility insights available yet.</p>
-                )}
-              </div>
+              {detail.blockedReasons.length > 0 ? (
+                <div className="rounded-2xl bg-red-50 p-4 text-sm text-red-800">
+                  <p className="font-medium">Hard dealbreaker conflicts</p>
+                  <ul className="mt-2 list-disc space-y-1 pl-5">
+                    {detail.blockedReasons.map((reason) => (
+                      <li key={reason}>{reason}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {detail.aligned.length > 0 ? (
+                <div className="rounded-2xl bg-emerald-50/70 p-4">
+                  <p className="mb-2 flex items-center gap-1.5 text-sm font-medium text-emerald-900">
+                    <CheckCircle2 className="size-4" />
+                    Why it aligns
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {detail.aligned.map((item) => (
+                      <Badge key={item.label} variant="success">
+                        {item.label}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {detail.tradeoffs.length > 0 ? (
+                <div className="rounded-2xl bg-amber-50/80 p-4">
+                  <p className="mb-2 flex items-center gap-1.5 text-sm font-medium text-amber-900">
+                    <AlertTriangle className="size-4" />
+                    Trade-offs to know
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {detail.tradeoffs.map((item) => (
+                      <Badge key={item.label} variant="warning">
+                        {item.label}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">No lifestyle or budget trade-offs flagged.</p>
+              )}
+              {detail.sharedSavedProperties.length > 0 ? (
+                <div className="rounded-2xl bg-muted/40 p-4">
+                  <p className="text-sm font-medium text-foreground">Shared saved listings</p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {detail.sharedSavedProperties.map((property) => (
+                      <Link key={property.id} to={`/properties/${property.id}`}>
+                        <Badge variant="outline">
+                          {property.title} · {property.areaName}
+                        </Badge>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
               {detail.sharedGroups.length > 0 ? (
                 <div className="rounded-2xl bg-muted/40 p-4">
                   <p className="text-sm font-medium text-foreground">Shared search groups</p>
@@ -313,6 +375,9 @@ export function TenantProfilePage() {
                   <Link className={buttonVariants()} to="/inbox">
                     Open inbox
                   </Link>
+                ) : null}
+                {user.id !== tenant.id ? (
+                  <ReportButton reportedUserId={tenant.id} label="Report tenant" />
                 ) : null}
               </div>
             </CardContent>

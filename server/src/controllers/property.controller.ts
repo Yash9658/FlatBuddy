@@ -5,6 +5,13 @@ import { verifyAccessToken } from "../lib/jwt.js";
 import { prisma } from "../lib/prisma.js";
 import { publicPropertyOwnerSelect } from "../lib/public-selects.js";
 import {
+  buildPropertyListCacheKey,
+  CACHE_KEYS,
+  deleteCacheByPattern,
+  getJsonCache,
+  setJsonCache,
+} from "../lib/redis.js";
+import {
   FREE_LANDLORD_ACTIVE_LISTING_LIMIT,
   getSubscriptionAccess,
   hasPlanAccess,
@@ -36,10 +43,14 @@ const propertyInputSchema = z.object({
   images: z.array(httpUrlSchema).max(12).default([]),
 });
 
+const propertyUpdateSchema = propertyInputSchema.partial().extend({
+  status: z.nativeEnum(ListingStatus).optional(),
+});
+
 const propertyFilterSchema = z.object({
   city: z.string().optional(),
-  minRent: z.coerce.number().optional(),
-  maxRent: z.coerce.number().optional(),
+  minRent: z.coerce.number().nonnegative().optional(),
+  maxRent: z.coerce.number().nonnegative().optional(),
   type: z.nativeEnum(PropertyType).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
@@ -77,40 +88,97 @@ function buildTimeline(days: number) {
 export async function listProperties(req: Request, res: Response) {
   const filters = propertyFilterSchema.parse(req.query);
 
-  const properties = await prisma.property.findMany({
+  if (
+    filters.minRent !== undefined &&
+    filters.maxRent !== undefined &&
+    filters.minRent > filters.maxRent
+  ) {
+    return res.status(400).json({ message: "Minimum rent cannot exceed maximum rent." });
+  }
+
+  const cacheKey = buildPropertyListCacheKey(filters);
+  const cached = await getJsonCache<unknown[]>(cacheKey);
+  if (cached) {
+    res.setHeader("X-Cache", "HIT");
+    return res.json(cached);
+  }
+
+  const now = new Date();
+  const baseWhere = {
+    status: ListingStatus.ACTIVE,
+    owner: {
+      isSuspended: false,
+    },
+    city: filters.city ? { slug: filters.city } : undefined,
+    monthlyRent: {
+      gte: filters.minRent,
+      lte: filters.maxRent,
+    },
+    propertyType: filters.type,
+  };
+
+  const featuredOwnerFilter = {
+    isSuspended: false,
+    subscription: {
+      is: {
+        plan: "LANDLORD_PRO" as const,
+        status: { in: ["ACTIVE" as const, "TRIALING" as const] },
+        OR: [{ currentPeriodEnd: null }, { currentPeriodEnd: { gt: now } }],
+      },
+    },
+  };
+
+  const include = {
+    city: true,
+    images: {
+      orderBy: { sortOrder: "asc" as const },
+    },
+    owner: {
+      select: publicPropertyOwnerSelect,
+    },
+  };
+
+  // Query featured listings first so Pro landlords are never truncated behind `take: limit`.
+  const featuredProperties = await prisma.property.findMany({
     where: {
-      status: ListingStatus.ACTIVE,
-      owner: {
-        isSuspended: false,
-      },
-      city: filters.city ? { slug: filters.city } : undefined,
-      monthlyRent: {
-        gte: filters.minRent,
-        lte: filters.maxRent,
-      },
-      propertyType: filters.type,
+      ...baseWhere,
+      owner: featuredOwnerFilter,
     },
-    include: {
-      city: true,
-      images: {
-        orderBy: { sortOrder: "asc" },
-      },
-      owner: {
-        select: publicPropertyOwnerSelect,
-      },
-    },
+    include,
     orderBy: { createdAt: "desc" },
     take: filters.limit,
   });
 
-  const sortedProperties = properties
-    .map((property) => ({
-      ...property,
-      isFeatured: hasPlanAccess(property.owner?.subscription, "LANDLORD_PRO"),
-    }))
-    .sort((a, b) => Number(b.isFeatured) - Number(a.isFeatured));
+  const remainingSlots = Math.max(filters.limit - featuredProperties.length, 0);
+  const featuredIds = featuredProperties.map((item) => item.id);
 
-  return res.json(sortedProperties);
+  const regularProperties =
+    remainingSlots > 0
+      ? await prisma.property.findMany({
+          where: {
+            ...baseWhere,
+            ...(featuredIds.length > 0 ? { id: { notIn: featuredIds } } : {}),
+          },
+          include,
+          orderBy: { createdAt: "desc" },
+          take: remainingSlots,
+        })
+      : [];
+
+  const responseBody = [
+    ...featuredProperties.map((property) => ({
+      ...property,
+      isFeatured: true,
+    })),
+    ...regularProperties.map((property) => ({
+      ...property,
+      isFeatured: hasPlanAccess(property.owner?.subscription, "LANDLORD_PRO", now),
+    })),
+  ];
+
+  await setJsonCache(cacheKey, responseBody, 60);
+  res.setHeader("X-Cache", "MISS");
+  return res.json(responseBody);
 }
 
 export async function createProperty(req: Request, res: Response) {
@@ -118,41 +186,10 @@ export async function createProperty(req: Request, res: Response) {
     return res.status(401).json({ message: "Authentication required." });
   }
 
-  if (req.auth.role !== UserRole.LANDLORD && req.auth.role !== UserRole.ADMIN) {
+  const auth = req.auth;
+
+  if (auth.role !== UserRole.LANDLORD && auth.role !== UserRole.ADMIN) {
     return res.status(403).json({ message: "Only landlords can create listings." });
-  }
-
-  if (req.auth.role === UserRole.LANDLORD) {
-    const [landlord, subscriptionAccess, liveListingCount] = await Promise.all([
-      prisma.user.findUnique({
-        where: { id: req.auth.userId },
-        select: { landlordVerificationStatus: true },
-      }),
-      getSubscriptionAccess(req.auth.userId),
-      prisma.property.count({
-        where: {
-          ownerId: req.auth.userId,
-          status: {
-            in: [ListingStatus.ACTIVE, ListingStatus.PAUSED],
-          },
-        },
-      }),
-    ]);
-
-    if (landlord?.landlordVerificationStatus !== "APPROVED") {
-      return res.status(403).json({
-        message: "Landlord verification must be approved before publishing a property.",
-      });
-    }
-
-    if (
-      !subscriptionAccess.hasLandlordPro &&
-      liveListingCount >= FREE_LANDLORD_ACTIVE_LISTING_LIMIT
-    ) {
-      return res.status(403).json({
-        message: `Free landlord accounts can keep up to ${FREE_LANDLORD_ACTIVE_LISTING_LIMIT} live listings. Upgrade to Landlord Pro for more inventory.`,
-      });
-    }
   }
 
   const payload = propertyInputSchema.parse(req.body);
@@ -174,40 +211,263 @@ export async function createProperty(req: Request, res: Response) {
     return res.status(400).json({ message: "Selected city is not valid." });
   }
 
-  const property = await prisma.property.create({
-    data: {
-      ownerId: req.auth.userId,
-      cityId: payload.cityId,
-      title: payload.title,
-      description: payload.description,
-      propertyType: payload.propertyType,
-      addressLine: payload.addressLine,
-      areaName: payload.areaName,
-      monthlyRent: payload.monthlyRent,
-      securityDeposit: payload.securityDeposit,
-      availableFrom: payload.availableFrom,
-      availableBeds: payload.availableBeds,
-      totalBeds: payload.totalBeds,
-      furnished: payload.furnished,
-      amenities: payload.amenities,
-      houseRules: payload.houseRules,
-      preferredTenants: payload.preferredTenants,
-      latitude: payload.latitude,
-      longitude: payload.longitude,
-      images: {
-        create: payload.images.map((url, index) => ({
-          url,
-          sortOrder: index,
-        })),
+  const result = await prisma.$transaction(async (transaction) => {
+    if (auth.role === UserRole.LANDLORD) {
+      // Lock the owner row so concurrent create requests cannot bypass the free listing quota.
+      await transaction.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${auth.userId} FOR UPDATE`;
+
+      const [landlord, subscription, liveListingCount] = await Promise.all([
+        transaction.user.findUnique({
+          where: { id: auth.userId },
+          select: { landlordVerificationStatus: true },
+        }),
+        transaction.subscription.findUnique({
+          where: { userId: auth.userId },
+          select: { plan: true, status: true, currentPeriodEnd: true },
+        }),
+        transaction.property.count({
+          where: {
+            ownerId: auth.userId,
+            status: {
+              in: [ListingStatus.ACTIVE, ListingStatus.PAUSED],
+            },
+          },
+        }),
+      ]);
+
+      if (landlord?.landlordVerificationStatus !== "APPROVED") {
+        return {
+          status: 403 as const,
+          message: "Landlord verification must be approved before publishing a property.",
+        };
+      }
+
+      if (
+        !hasPlanAccess(subscription, "LANDLORD_PRO") &&
+        liveListingCount >= FREE_LANDLORD_ACTIVE_LISTING_LIMIT
+      ) {
+        return {
+          status: 403 as const,
+          message: `Free landlord accounts can keep up to ${FREE_LANDLORD_ACTIVE_LISTING_LIMIT} live listings. Upgrade to Landlord Pro for more inventory.`,
+        };
+      }
+    }
+
+    const property = await transaction.property.create({
+      data: {
+        ownerId: auth.userId,
+        cityId: payload.cityId,
+        title: payload.title,
+        description: payload.description,
+        propertyType: payload.propertyType,
+        addressLine: payload.addressLine,
+        areaName: payload.areaName,
+        monthlyRent: payload.monthlyRent,
+        securityDeposit: payload.securityDeposit,
+        availableFrom: payload.availableFrom,
+        availableBeds: payload.availableBeds,
+        totalBeds: payload.totalBeds,
+        furnished: payload.furnished,
+        amenities: payload.amenities,
+        houseRules: payload.houseRules,
+        preferredTenants: payload.preferredTenants,
+        latitude: payload.latitude,
+        longitude: payload.longitude,
+        images: {
+          create: payload.images.map((url, index) => ({
+            url,
+            sortOrder: index,
+          })),
+        },
       },
-    },
-    include: {
-      city: true,
-      images: true,
-    },
+      include: {
+        city: true,
+        images: true,
+      },
+    });
+
+    return { status: 201 as const, property };
   });
 
-  return res.status(201).json(property);
+  if (result.status !== 201) {
+    return res.status(result.status).json({ message: result.message });
+  }
+
+  await Promise.all([
+    deleteCacheByPattern(CACHE_KEYS.propertiesPattern),
+    deleteCacheByPattern(CACHE_KEYS.citiesPattern),
+  ]);
+
+  return res.status(201).json(result.property);
+}
+
+export async function updateProperty(req: Request, res: Response) {
+  if (!req.auth) {
+    return res.status(401).json({ message: "Authentication required." });
+  }
+
+  const auth = req.auth;
+  const propertyId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const payload = propertyUpdateSchema.parse(req.body);
+
+  if (payload.cityId) {
+    const city = await prisma.city.findUnique({
+      where: { id: payload.cityId },
+      select: { id: true },
+    });
+
+    if (!city) {
+      return res.status(400).json({ message: "Selected city is not valid." });
+    }
+  }
+
+  const result = await prisma.$transaction(async (transaction) => {
+    const existing = await transaction.property.findUnique({
+      where: { id: propertyId },
+    });
+
+    if (!existing) {
+      return { status: 404 as const, message: "Property not found." };
+    }
+
+    if (existing.ownerId !== auth.userId && auth.role !== UserRole.ADMIN) {
+      return { status: 403 as const, message: "Only the listing owner can update this property." };
+    }
+
+    const nextAvailableBeds = payload.availableBeds ?? existing.availableBeds;
+    const nextTotalBeds = payload.totalBeds ?? existing.totalBeds;
+
+    if (nextAvailableBeds > nextTotalBeds) {
+      return { status: 400 as const, message: "Available beds cannot exceed total beds." };
+    }
+
+    if (payload.availableFrom && payload.availableFrom < startOfDay(new Date())) {
+      return { status: 400 as const, message: "Availability date cannot be before today." };
+    }
+
+    const nextStatus = payload.status ?? existing.status;
+    const wasLive = existing.status === ListingStatus.ACTIVE || existing.status === ListingStatus.PAUSED;
+    const becomesLive = nextStatus === ListingStatus.ACTIVE || nextStatus === ListingStatus.PAUSED;
+
+    if (auth.role === UserRole.LANDLORD && becomesLive) {
+      await transaction.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${auth.userId} FOR UPDATE`;
+
+      if (nextStatus === ListingStatus.ACTIVE) {
+        const landlord = await transaction.user.findUnique({
+          where: { id: auth.userId },
+          select: { landlordVerificationStatus: true },
+        });
+
+        if (landlord?.landlordVerificationStatus !== "APPROVED") {
+          return {
+            status: 403 as const,
+            message: "Landlord verification must be approved before publishing a property.",
+          };
+        }
+      }
+
+      if (!wasLive) {
+        const [subscription, liveListingCount] = await Promise.all([
+          transaction.subscription.findUnique({
+            where: { userId: auth.userId },
+            select: { plan: true, status: true, currentPeriodEnd: true },
+          }),
+          transaction.property.count({
+            where: {
+              ownerId: auth.userId,
+              status: { in: [ListingStatus.ACTIVE, ListingStatus.PAUSED] },
+            },
+          }),
+        ]);
+
+        if (
+          !hasPlanAccess(subscription, "LANDLORD_PRO") &&
+          liveListingCount >= FREE_LANDLORD_ACTIVE_LISTING_LIMIT
+        ) {
+          return {
+            status: 403 as const,
+            message: `Free landlord accounts can keep up to ${FREE_LANDLORD_ACTIVE_LISTING_LIMIT} live listings. Upgrade to Landlord Pro for more inventory.`,
+          };
+        }
+      }
+    }
+
+    const { images, ...scalarFields } = payload;
+
+    const updated = await transaction.property.update({
+      where: { id: propertyId },
+      data: {
+        ...scalarFields,
+        ...(images
+          ? {
+              images: {
+                deleteMany: {},
+                create: images.map((url, index) => ({
+                  url,
+                  sortOrder: index,
+                })),
+              },
+            }
+          : {}),
+      },
+      include: {
+        city: true,
+        images: {
+          orderBy: { sortOrder: "asc" },
+        },
+        owner: {
+          select: publicPropertyOwnerSelect,
+        },
+      },
+    });
+
+    return { status: 200 as const, property: updated };
+  });
+
+  if (result.status !== 200) {
+    return res.status(result.status).json({ message: result.message });
+  }
+
+  await Promise.all([
+    deleteCacheByPattern(CACHE_KEYS.propertiesPattern),
+    deleteCacheByPattern(CACHE_KEYS.citiesPattern),
+  ]);
+
+  return res.json({
+    ...result.property,
+    isFeatured: hasPlanAccess(result.property.owner?.subscription, "LANDLORD_PRO"),
+  });
+}
+
+export async function deleteProperty(req: Request, res: Response) {
+  if (!req.auth) {
+    return res.status(401).json({ message: "Authentication required." });
+  }
+
+  const propertyId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const existing = await prisma.property.findUnique({
+    where: { id: propertyId },
+    select: { id: true, ownerId: true },
+  });
+
+  if (!existing) {
+    return res.status(404).json({ message: "Property not found." });
+  }
+
+  if (existing.ownerId !== req.auth.userId && req.auth.role !== UserRole.ADMIN) {
+    return res.status(403).json({ message: "Only the listing owner can delete this property." });
+  }
+
+  await prisma.property.delete({
+    where: { id: propertyId },
+  });
+
+  await Promise.all([
+    deleteCacheByPattern(CACHE_KEYS.propertiesPattern),
+    deleteCacheByPattern(CACHE_KEYS.citiesPattern),
+  ]);
+
+  return res.status(204).send();
 }
 
 export async function listMyProperties(req: Request, res: Response) {
@@ -237,6 +497,7 @@ export async function listMyProperties(req: Request, res: Response) {
             select: {
               plan: true,
               status: true,
+              currentPeriodEnd: true,
             },
           },
         },
@@ -297,6 +558,9 @@ export async function getPropertyById(req: Request, res: Response) {
       },
       cityId: property.cityId,
       status: ListingStatus.ACTIVE,
+      owner: {
+        isSuspended: false,
+      },
       OR: [
         {
           areaName: property.areaName,

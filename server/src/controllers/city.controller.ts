@@ -3,6 +3,7 @@ import { citySeeds } from "../data/cities.js";
 import { verifyAccessToken } from "../lib/jwt.js";
 import { prisma } from "../lib/prisma.js";
 import { publicPropertyOwnerSelect, publicTenantSelect } from "../lib/public-selects.js";
+import { CACHE_KEYS, getJsonCache, setJsonCache } from "../lib/redis.js";
 import { hasPlanAccess } from "../lib/subscriptions.js";
 
 function activeSeekerWhere(cityId: string, excludeUserId?: string) {
@@ -34,6 +35,12 @@ function getOptionalAuthUserId(req: Request) {
 }
 
 export async function listCities(_req: Request, res: Response) {
+  const cached = await getJsonCache<unknown[]>(CACHE_KEYS.citiesList);
+  if (cached) {
+    res.setHeader("X-Cache", "HIT");
+    return res.json(cached);
+  }
+
   const dbCities = await prisma.city.findMany({
     include: {
       areas: true,
@@ -48,15 +55,35 @@ export async function listCities(_req: Request, res: Response) {
   });
 
   if (dbCities.length > 0) {
-    const citiesWithActiveSeekers = await Promise.all(
-      dbCities.map(async (city) => ({
-        ...city,
-        activeSeekersCount: await prisma.user.count({
-          where: activeSeekerWhere(city.id),
-        }),
-      })),
+    // Single grouped aggregation instead of an N+1 query per city.
+    const activeCounts = await prisma.profile.groupBy({
+      by: ["targetCityId"],
+      where: {
+        targetCityId: { in: dbCities.map((city) => city.id) },
+        user: {
+          role: "TENANT",
+          isEmailVerified: true,
+          isSuspended: false,
+        },
+      },
+      _count: {
+        _all: true,
+      },
+    });
+
+    const countByCityId = new Map(
+      activeCounts
+        .filter((row): row is { targetCityId: string; _count: { _all: number } } => row.targetCityId !== null)
+        .map((row) => [row.targetCityId, row._count._all]),
     );
 
+    const citiesWithActiveSeekers = dbCities.map((city) => ({
+      ...city,
+      activeSeekersCount: countByCityId.get(city.id) ?? 0,
+    }));
+
+    await setJsonCache(CACHE_KEYS.citiesList, citiesWithActiveSeekers, 120);
+    res.setHeader("X-Cache", "MISS");
     return res.json(citiesWithActiveSeekers);
   }
 
@@ -66,6 +93,14 @@ export async function listCities(_req: Request, res: Response) {
 export async function getCityOverview(req: Request, res: Response) {
   const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
   const currentUserId = getOptionalAuthUserId(req);
+
+  if (!currentUserId) {
+    const cached = await getJsonCache<unknown>(CACHE_KEYS.cityOverview(slug));
+    if (cached) {
+      res.setHeader("X-Cache", "HIT");
+      return res.json(cached);
+    }
+  }
 
   const city = await prisma.city.findUnique({
     where: { slug },
@@ -135,7 +170,7 @@ export async function getCityOverview(req: Request, res: Response) {
     }),
   ]);
 
-  return res.json({
+  const payload = {
     ...city,
     activeSeekersCount,
     seekers,
@@ -145,5 +180,12 @@ export async function getCityOverview(req: Request, res: Response) {
         isFeatured: hasPlanAccess(property.owner?.subscription, "LANDLORD_PRO"),
       }))
       .sort((a, b) => Number(b.isFeatured) - Number(a.isFeatured)),
-  });
+  };
+
+  if (!currentUserId) {
+    await setJsonCache(CACHE_KEYS.cityOverview(slug), payload, 60);
+    res.setHeader("X-Cache", "MISS");
+  }
+
+  return res.json(payload);
 }

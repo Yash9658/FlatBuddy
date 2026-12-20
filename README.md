@@ -1,197 +1,131 @@
 # FlatBuddy
 
-FlatBuddy is a full-stack rental discovery platform that combines four workflows in one product:
+FlatBuddy is a full-stack **TypeScript** rental discovery and flatmate matching marketplace combining city discovery, **constraint-first roommate matching**, landlord listing lifecycle management, real-time chat, group planning, visit scheduling, moderation, and Stripe subscriptions.
 
-- city discovery
-- tenant compatibility matching
-- landlord property listings
-- group planning, chat, visits, and notifications
+> **Live Demo Note:** If hosted on Render's free tier, the API may take ~30–50 seconds to wake up on the first request after inactivity.
 
-It is built as a marketplace-style application rather than a basic CRUD demo. Tenants can discover cities, compare listings, connect with compatible renters, form groups, shortlist properties, and coordinate visits. Landlords can verify themselves, publish listings, manage visit requests, and upgrade for premium visibility. Admins can moderate reports, review landlord verification requests, and manage platform safety.
+## Architecture Overview
 
-## Core Product Areas
+Full diagrams and deep-dives live in [HLD_ARCHITECTURE.md](./HLD_ARCHITECTURE.md) and [architecture.md](./architecture.md).
 
-- **Tenant flow**: register, verify email, choose tenant role, complete renter profile, save preferences, view matches, connect with renters, chat, save listings, create groups, and request visits.
-- **Landlord flow**: choose landlord role, complete landlord profile, request verification, create listings, upload images, review analytics, and manage visit approvals.
-- **Admin flow**: review reports, moderate listings, suspend users, and approve or reject landlord verification requests.
-- **Billing flow**: Stripe Checkout and Billing Portal support Tenant Pro and Landlord Pro subscriptions.
+```mermaid
+flowchart LR
+  C["React 19 + Vite + TypeScript (Vercel / Nginx)"] -->|REST + Cookies| API["Express 5 + TypeScript API (72 endpoints)"]
+  C <-->|Socket.IO JWT Auth| API
+  API --> PG["PostgreSQL + Prisma 6 (25 models)"]
+  API --> RD["Redis (Cache + Atomic Lua Rate Limiter)"]
+  API --> ST["Stripe Billing + Signed Webhooks"]
+  API --> CL["Cloudinary Image Uploads"]
+  API --> OA["Google OAuth 2.0 + Brevo/SMTP"]
+```
+
+## Key Engineering Highlights
+
+### 1. Constraint-First Tiered Matching (No Arbitrary `%` Point Scores)
+Instead of weighted point sums where shared hobbies can mask real dealbreakers (like smoking or non-overlapping budgets), FlatBuddy runs a deterministic **3-stage matching pipeline** ([compatibility.ts](./server/src/utils/compatibility.ts)):
+1. **Mutual hard eligibility gates:** Bidirectional `genderPreference` and user-configured `MatchDealbreaker[]` (`BUDGET_OVERLAP`, `NO_SMOKING`, `NO_DRINKING`, `SAME_FOOD`, `PETS_REQUIRED`, `SAME_GENDER`).
+2. **Nuanced continuous & categorical signals:** Budget overlap via **IoU ratio** (no ₹1 cliff), lifestyle compatibility matrices (properly handling `FLEXIBLE` and `EGGETARIAN`), cleanliness distance, sleep-schedule buckets, move-in date gaps, case-insensitive interests & languages, and **property-anchored matching** (shared `ACTIVE` saved listings).
+3. **Categorical Fit Tiers + transparent tie-breakers:** Buckets candidates into `EXACT_FIT`, `GOOD_FIT`, or `HAS_TRADEOFFS` with explicit aligned and trade-off chips (hobbies never cancel a major conflict), evaluating up to 500 eligible city candidates *before* filtering, sorting, and paginating.
+
+### 2. Concurrency, Security & Reliability
+- **Atomic token & quota flows:** Conditional `updateMany` and `SELECT ... FOR UPDATE` row locks prevent race conditions on email verification, free-tier quotas (3 pending tenant requests / 2 live landlord listings), connection/visit/group-invite transitions, and duplicate 1:1 chat creation.
+- **Refresh-token reuse detection:** Rotating a previously revoked refresh token immediately revokes all active sessions for that user.
+- **Symmetric connection uniqueness:** Canonical `pairKey` enforces uniqueness for `(A, B)` and `(B, A)` at the PostgreSQL level.
+- **Hardened Stripe webhooks:** Raw-body signature verification, `StripeWebhookEvent` `event.id` deduplication, `lastStripeEventCreated` out-of-order guard, and `currentPeriodEnd` entitlement checks.
+- **Role, verification & PII guards:** Blocks `ADMIN` self-downgrade, blocks role switches with active listings/groups/subscriptions, blocks resetting `APPROVED` landlord verification, exposes minimal `publicUserSummarySelect` on peer endpoints (no leaked email/phone), and enforces magic-byte upload validation (JPEG/PNG/WebP).
+- **Redis caching & atomic Lua rate limiting:** `ioredis` powers `X-Cache: HIT|MISS` response caching on `GET /api/cities`, `GET /api/cities/:slug`, and `GET /api/properties` (with `SCAN`-based write invalidation) and an atomic Lua fixed-window rate limiter with standard `RateLimit-*` / `Retry-After` headers. Gracefully falls back when `REDIS_URL` is unset.
+- **Query & schema optimization:** Eliminated N+1 queries in `listCities` (`profile.groupBy`) and `listChats` (single SQL `GROUP BY` unread count excluding `SYSTEM` messages), added 12 composite/lookup indexes in [schema.prisma](./server/prisma/schema.prisma), and fixed featured-listing sorting before `take: limit`.
 
 ## Tech Stack
 
-- **Frontend**: React, TypeScript, Vite, Tailwind CSS
-- **Backend**: Node.js, Express, TypeScript
-- **Database**: PostgreSQL with Prisma ORM
-- **Auth**: local email/password, refresh-token sessions, Google OAuth
-- **Realtime**: Socket.IO
-- **Payments**: Stripe subscriptions
-- **Media**: Cloudinary uploads
-- **Deployment**: Vercel frontend, Render backend, Neon Postgres
+- **Frontend:** React 19, TypeScript, Vite 6, Tailwind CSS, React Router 7, Socket.IO Client
+- **Backend:** Node.js, Express 5, TypeScript, Zod, Prisma 6, Passport (Google OAuth), Socket.IO, Stripe, Cloudinary, Nodemailer, `ioredis`
+- **Database & Infra:** PostgreSQL 16, Redis 7, Docker & Docker Compose (multi-stage non-root builds + Nginx SPA), GitHub Actions CI
+- **Testing & Benchmarking:** Vitest, Supertest, `autocannon`
 
 ## Repository Structure
 
 ```text
-client/   React frontend
-server/   Express API, Prisma schema, seeds, business logic
+client/                  React + TypeScript SPA, Dockerfile, nginx.conf
+server/
+  prisma/                Schema (25 models), migrations, dynamic seeds
+  scripts/               autocannon benchmark script
+  src/
+    __tests__/           Vitest unit & Supertest integration tests (30 tests)
+    controllers/         Route handlers (72 REST endpoints)
+    lib/                 Redis, Prisma, Stripe, Socket.IO, auth, subscriptions
+    middleware/          Auth/RBAC, Redis/fallback rate limiter, error handler
+    routes/              Express routers
+    utils/               Constraint-first matching engine, pairKey
+.github/workflows/       CI workflow (Postgres + Redis services, tests, build, Docker)
+docker-compose.yml       Full local stack (postgres, redis, server, client)
 ```
 
-Detailed breakdowns:
+## Quick Start
 
-- [Architecture](./architecture.md)
-- [API Spec](./api-spec.md)
-- [Database Schema](./database-schema.md)
-- [Deployment](./deployment.md)
-- [Operations](./operations.md)
-- [Sitemap](./sitemap.md)
+### Option 1: Docker Compose (Recommended)
+```bash
+docker compose up --build
+```
+- Frontend: `http://localhost:5173`
+- Backend API: `http://localhost:4000`
+- Health check: `http://localhost:4000/api/health` (reports database & Redis status)
 
-## Local Development
+*(Optional)* Seed sample cities, demo users, listings, and visits inside the running server container:
+```bash
+docker compose exec server env SEED_DEMO_DATA=true npm run prisma:seed --workspace server
+```
 
-### 1. Install dependencies
+### Option 2: Local Development
+1. Install dependencies:
+   ```bash
+   npm install
+   ```
+2. Copy `server/.env.example` → `server/.env` and `client/.env.example` → `client/.env`, then set `DATABASE_URL`, `DIRECT_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` (and optional `REDIS_URL`).
+3. Apply migrations and seed:
+   ```bash
+   npm run db:generate
+   npm run prisma:migrate:deploy --workspace server
+   SEED_DEMO_DATA=true npm run db:seed
+   ```
+4. Run API and frontend in separate terminals:
+   ```bash
+   npm run dev:server
+   npm run dev:client
+   ```
+
+## Demo Accounts (Local / Seeded with `SEED_DEMO_DATA=true`)
+
+| Role | Email | Password | Notes |
+| :--- | :--- | :--- | :--- |
+| Tenant (`TENANT_PRO`) | `tenant@flatbuddy.dev` | `FlatBuddy123!` | Active demo Pro subscription, city & preferences pre-filled |
+| Landlord (`LANDLORD_PRO`) | `landlord@flatbuddy.dev` | `FlatBuddy123!` | Seeded listings, analytics & pending verification |
+| Admin | `admin@flatbuddy.dev` | `FlatBuddy123!` | Moderation panel access |
+
+## Testing & Verification
 
 ```bash
-npm install
+npm run lint     # TypeScript checks (client + server)
+npm test         # Vitest unit + Supertest API integration tests (30 tests)
+npm run build    # Production Vite build + server tsc compile
 ```
 
-### 2. Configure environment files
+## Benchmarking
 
-Create local environment files:
-
-- `client/.env`
-- `server/.env`
-
-These files are ignored by Git and should contain your local configuration and secrets.
-
-For the backend, Prisma requires both `DATABASE_URL` and `DIRECT_URL`.
-
-Example local PostgreSQL setup for `server/.env`:
-
-```env
-DATABASE_URL="postgresql://postgres:postgres@localhost:5432/flatbuddy?schema=public"
-DIRECT_URL="postgresql://postgres:postgres@localhost:5432/flatbuddy?schema=public"
-```
-
-For local development, `DIRECT_URL` can usually be the same as `DATABASE_URL`.
-Do not commit real production database URLs or secrets.
-
-### 3. Run database migrations
-
-Make sure PostgreSQL is running and `server/.env` contains both `DATABASE_URL` and `DIRECT_URL`.
+With the API running against PostgreSQL and Redis (e.g., via `docker compose up --build`), run:
 
 ```bash
-npm run db:migrate
+npm run bench --workspace server
 ```
 
-This runs Prisma migrations against the database configured in `server/.env`.
+This runs `autocannon` against `/api/health`, `/api/cities`, and `/api/properties?limit=20` and prints a Markdown table showing `X-Cache`, Req/sec, p50, p97.5, and p99 latencies so you can record your own measured numbers.
 
-### 4. Seed the database
+## Additional Documentation
 
-```bash
-npm run db:seed
-```
-
-Demo data is only created if `SEED_DEMO_DATA=true`.
-
-### 5. Start both apps
-
-```bash
-npm run dev
-```
-
-Typical local URLs:
-
-- frontend: `http://localhost:5173`
-- backend: `http://localhost:4000`
-
-## Main Backend Endpoints
-
-Examples:
-
-- `/api/auth/*`
-- `/api/cities`
-- `/api/properties`
-- `/api/matches`
-- `/api/connections`
-- `/api/chats`
-- `/api/groups`
-- `/api/visits`
-- `/api/notifications`
-- `/api/billing`
-- `/api/admin`
-
-Full endpoint list: [api-spec.md](./api-spec.md)
-
-## Authentication Model
-
-FlatBuddy uses:
-
-- access token in frontend memory
-- refresh token in secure HTTP-only cookie
-- optional Google OAuth sign-in
-- role-based access control for tenant, landlord, and admin flows
-
-After login, routing depends on:
-
-- selected role
-- profile completion state
-- admin status
-
-## Business Rules Implemented
-
-- tenants and landlords have separate setup flows
-- landlord listing creation requires approved verification
-- free tenants have a pending connection limit
-- free landlords have a live listing limit
-- plan purchase is restricted by account role
-- tenant and landlord profile completion are recalculated on the backend
-- move-in dates cannot be in the past
-- tenant budgets must satisfy `min <= max`
-- group invitations are distinct from actual group membership
-
-## Realtime Behavior
-
-Socket.IO is used for:
-
-- new chat messages
-- connection status changes
-- chat list refresh
-- notification-related refresh behavior
-
-## Stripe Billing
-
-Supported plans:
-
-- `TENANT_PRO`
-- `LANDLORD_PRO`
-
-Billing includes:
-
-- checkout session creation
-- customer portal session creation
-- webhook-based subscription sync
-- cancellation at period end
-
-## File Uploads
-
-Landlord listing images are uploaded through the backend and stored in Cloudinary. The upload endpoint validates:
-
-- file presence
-- image MIME/magic bytes
-- size limits
-
-## Production Notes
-
-- frontend is configured as an SPA with Vercel rewrite support
-- backend expects correct `CLIENT_URL`, `CORS_ORIGINS`, cookie, Google OAuth, and Stripe env configuration
-- production refresh cookies require secure cross-site settings
-
-See [deployment.md](./deployment.md) for the full deployment checklist.
-
-## Recommended Reading Order
-
-If you want to understand the project fully:
-
-1. [architecture.md](./architecture.md)
-2. [database-schema.md](./database-schema.md)
-3. [api-spec.md](./api-spec.md)
-4. [sitemap.md](./sitemap.md)
-5. [deployment.md](./deployment.md)
-6. [operations.md](./operations.md)
+- [HLD_ARCHITECTURE.md](./HLD_ARCHITECTURE.md)
+- [architecture.md](./architecture.md)
+- [api-spec.md](./api-spec.md)
+- [database-schema.md](./database-schema.md)
+- [deployment.md](./deployment.md)
+- [operations.md](./operations.md)
+- [sitemap.md](./sitemap.md)

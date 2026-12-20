@@ -2,6 +2,7 @@ import { GroupInvitationStatus, UserRole } from "@prisma/client";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
+import { publicPropertyOwnerSelect, publicTenantSelect, publicUserSummarySelect } from "../lib/public-selects.js";
 
 const createGroupSchema = z.object({
   name: z.string().min(2).max(80),
@@ -31,31 +32,12 @@ const respondToGroupInviteSchema = z.object({
 const groupInclude = {
   city: true,
   owner: {
-    select: {
-      id: true,
-      email: true,
-      role: true,
-      profile: {
-        include: {
-          targetCity: true,
-        },
-      },
-    },
+    select: publicUserSummarySelect,
   },
   members: {
     include: {
       user: {
-        select: {
-          id: true,
-          email: true,
-          role: true,
-          profile: {
-            include: {
-              targetCity: true,
-            },
-          },
-          preference: true,
-        },
+        select: publicTenantSelect,
       },
     },
     orderBy: [{ isLeader: "desc" as const }, { joinedAt: "asc" as const }],
@@ -63,16 +45,7 @@ const groupInclude = {
   shortlists: {
     include: {
       addedBy: {
-        select: {
-          id: true,
-          email: true,
-          role: true,
-          profile: {
-            include: {
-              targetCity: true,
-            },
-          },
-        },
+        select: publicUserSummarySelect,
       },
       property: {
         include: {
@@ -81,12 +54,7 @@ const groupInclude = {
             orderBy: { sortOrder: "asc" as const },
           },
           owner: {
-            select: {
-              id: true,
-              email: true,
-              role: true,
-              profile: true,
-            },
+            select: publicPropertyOwnerSelect,
           },
         },
       },
@@ -96,20 +64,10 @@ const groupInclude = {
   invitations: {
     include: {
       inviter: {
-        select: {
-          id: true,
-          email: true,
-          role: true,
-          profile: true,
-        },
+        select: publicUserSummarySelect,
       },
       invitee: {
-        select: {
-          id: true,
-          email: true,
-          role: true,
-          profile: true,
-        },
+        select: publicUserSummarySelect,
       },
     },
     orderBy: { createdAt: "desc" as const },
@@ -256,6 +214,8 @@ export async function createGroup(req: Request, res: Response) {
     });
   }
 
+  const inviteeIds = uniqueMemberIds.filter((userId) => userId !== auth.userId);
+
   const group = await prisma.group.create({
     data: {
       ownerUserId: auth.userId,
@@ -270,16 +230,22 @@ export async function createGroup(req: Request, res: Response) {
         },
       },
       invitations: {
-        create: uniqueMemberIds
-          .filter((userId) => userId !== auth.userId)
-          .map((userId) => ({
-            inviterUserId: auth.userId,
-            inviteeUserId: userId,
-          })),
+        create: inviteeIds.map((userId) => ({
+          inviterUserId: auth.userId,
+          inviteeUserId: userId,
+        })),
       },
     },
     include: groupInclude,
   });
+
+  if (inviteeIds.length > 0) {
+    await createGroupNotifications(
+      inviteeIds,
+      "New group invitation",
+      `${group.owner.profile?.fullName ?? "A tenant partner"} invited you to join ${group.name}.`,
+    );
+  }
 
   return res.status(201).json(group);
 }
@@ -503,12 +469,7 @@ export async function listGroupInvitations(req: Request, res: Response) {
           },
         },
         inviter: {
-          select: {
-            id: true,
-            email: true,
-            role: true,
-            profile: true,
-          },
+          select: publicUserSummarySelect,
         },
       },
       orderBy: { createdAt: "desc" },
@@ -525,12 +486,7 @@ export async function listGroupInvitations(req: Request, res: Response) {
           },
         },
         invitee: {
-          select: {
-            id: true,
-            email: true,
-            role: true,
-            profile: true,
-          },
+          select: publicUserSummarySelect,
         },
       },
       orderBy: { createdAt: "desc" },
@@ -577,13 +533,27 @@ export async function respondToGroupInvitation(req: Request, res: Response) {
     return res.status(403).json({ message: "You cannot respond to this invitation." });
   }
 
-  if (invitation.status !== GroupInvitationStatus.PENDING) {
-    return res.status(400).json({ message: "This invitation has already been handled." });
-  }
+  const nextStatus =
+    payload.action === "ACCEPT" ? GroupInvitationStatus.ACCEPTED : GroupInvitationStatus.DECLINED;
 
-  if (payload.action === "ACCEPT") {
-    await prisma.$transaction([
-      prisma.groupMember.upsert({
+  const claimed = await prisma.$transaction(async (transaction) => {
+    const updatedInvite = await transaction.groupInvitation.updateMany({
+      where: {
+        id: invitationId,
+        status: GroupInvitationStatus.PENDING,
+      },
+      data: {
+        status: nextStatus,
+        respondedAt: new Date(),
+      },
+    });
+
+    if (updatedInvite.count !== 1) {
+      return false;
+    }
+
+    if (payload.action === "ACCEPT") {
+      await transaction.groupMember.upsert({
         where: {
           groupId_userId: {
             groupId: invitation.groupId,
@@ -596,16 +566,17 @@ export async function respondToGroupInvitation(req: Request, res: Response) {
           userId: invitation.inviteeUserId,
           isLeader: false,
         },
-      }),
-      prisma.groupInvitation.update({
-        where: { id: invitationId },
-        data: {
-          status: GroupInvitationStatus.ACCEPTED,
-          respondedAt: new Date(),
-        },
-      }),
-    ]);
+      });
+    }
 
+    return true;
+  });
+
+  if (!claimed) {
+    return res.status(409).json({ message: "This invitation has already been handled." });
+  }
+
+  if (payload.action === "ACCEPT") {
     const currentMembers = await prisma.groupMember.findMany({
       where: {
         groupId: invitation.groupId,
@@ -623,14 +594,6 @@ export async function respondToGroupInvitation(req: Request, res: Response) {
       "New group member joined",
       `${invitation.invitee.profile?.fullName ?? invitation.invitee.email} joined ${invitation.group.name}.`,
     );
-  } else {
-    await prisma.groupInvitation.update({
-      where: { id: invitationId },
-      data: {
-        status: GroupInvitationStatus.DECLINED,
-        respondedAt: new Date(),
-      },
-    });
   }
 
   return res.status(200).json({ success: true });

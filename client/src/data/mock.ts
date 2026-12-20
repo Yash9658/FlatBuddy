@@ -119,7 +119,7 @@ export const sampleMatches: MatchProfile[] = [
     moveIn: "Within 2 weeks",
     lifestyle: ["Non-smoker", "Early riser", "Veg-friendly"],
     interests: ["Cricket", "Startup podcasts", "Weekend cafes"],
-    compatibility: 94,
+    fitTier: "EXACT_FIT",
   },
   {
     name: "Riya Sharma",
@@ -129,7 +129,7 @@ export const sampleMatches: MatchProfile[] = [
     moveIn: "This month",
     lifestyle: ["Quiet flat", "Clean kitchen", "Pet okay"],
     interests: ["Reading", "Gym", "Movie nights"],
-    compatibility: 89,
+    fitTier: "GOOD_FIT",
   },
   {
     name: "Harshit Gupta",
@@ -139,7 +139,7 @@ export const sampleMatches: MatchProfile[] = [
     moveIn: "Next 10 days",
     lifestyle: ["Occasional outings", "Non-smoker", "Night owl"],
     interests: ["Music", "Football", "Street food"],
-    compatibility: 86,
+    fitTier: "HAS_TRADEOFFS",
   },
 ];
 

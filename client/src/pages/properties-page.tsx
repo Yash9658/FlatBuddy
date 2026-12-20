@@ -39,6 +39,7 @@ export function PropertiesPage() {
   const [visitDates, setVisitDates] = useState<Record<string, string>>({});
   const [visitNotes, setVisitNotes] = useState<Record<string, string>>({});
   const [submittingVisitFor, setSubmittingVisitFor] = useState<string | null>(null);
+  const [cancelingVisitId, setCancelingVisitId] = useState<string | null>(null);
   const { properties, isLoading, error } = useProperties({
     city: city || undefined,
     type: type || undefined,
@@ -180,6 +181,31 @@ export function PropertiesPage() {
       });
     } finally {
       setSubmittingVisitFor(null);
+    }
+  }
+
+  async function handleCancelVisit(visitId: string) {
+    if (!accessToken) {
+      return;
+    }
+
+    setCancelingVisitId(visitId);
+    setActionMessage(null);
+
+    try {
+      await apiFetch(`/visits/${visitId}`, {
+        method: "DELETE",
+        token: accessToken,
+      });
+      setActionMessage("Visit request canceled.");
+      showToast({ title: "Visit canceled", variant: "success" });
+      setVisitsRefreshKey((value) => value + 1);
+    } catch (cancelError) {
+      const msg = cancelError instanceof Error ? cancelError.message : "Unable to cancel visit request.";
+      setActionMessage(msg);
+      showToast({ title: "Cancel failed", description: msg, variant: "error" });
+    } finally {
+      setCancelingVisitId(null);
     }
   }
 
@@ -350,12 +376,28 @@ export function PropertiesPage() {
                       Landlord note: {visitLookup.get(property.id)?.landlordMessage}
                     </p>
                   ) : null}
-                  <Button
-                    disabled={submittingVisitFor === property.id}
-                    onClick={() => void handleVisitRequest(property.id)}
-                  >
-                    {submittingVisitFor === property.id ? "Requesting..." : "Request visit"}
-                  </Button>
+                  {(() => {
+                    const existingVisit = visitLookup.get(property.id);
+                    if (existingVisit?.status === "PENDING") {
+                      return (
+                        <Button
+                          disabled={cancelingVisitId === existingVisit.id}
+                          variant="outline"
+                          onClick={() => void handleCancelVisit(existingVisit.id)}
+                        >
+                          {cancelingVisitId === existingVisit.id ? "Canceling..." : "Cancel pending visit"}
+                        </Button>
+                      );
+                    }
+                    return (
+                      <Button
+                        disabled={submittingVisitFor === property.id}
+                        onClick={() => void handleVisitRequest(property.id)}
+                      >
+                        {submittingVisitFor === property.id ? "Requesting..." : "Request visit"}
+                      </Button>
+                    );
+                  })()}
                 </div>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
