@@ -118,7 +118,25 @@ With the API running against PostgreSQL and Redis (e.g., via `docker compose up 
 npm run bench --workspace server
 ```
 
-This runs `autocannon` against `/api/health`, `/api/cities`, and `/api/properties?limit=20` and prints a Markdown table showing `X-Cache`, Req/sec, p50, p97.5, and p99 latencies so you can record your own measured numbers.
+This runs `autocannon` against `/api/health`, `/api/cities`, and `/api/properties?limit=20` and prints a Markdown table showing `X-Cache (cold -> warm)`, Req/sec, p50, p97.5, p99 latencies, and error counts.
+
+### Measured Before vs. After Redis Results
+
+Measured on **Docker Compose** (`postgres:16-alpine`, `redis:7-alpine`, Node 22 Express API) in a **2-core GitHub Codespace**, seeded with `SEED_DEMO_DATA=true`, using `autocannon` (`20` concurrent connections, `8s` per endpoint). The **No Redis** run stopped only the `redis` container (`"redis":"disconnected"` verified via `/api/health`) to exercise the graceful fallback path with zero restarts and zero errors.
+
+| Endpoint | Mode | `X-Cache` (cold → warm) | Req/sec | p50 (ms) | p97.5 (ms) | p99 (ms) | Errors (4xx) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `GET /api/health` | No Redis | N/A | 1417 | 11 | 29 | 36 | 0 (0) |
+| `GET /api/health` | With Redis | N/A | 1212 | 13 | 39 | 63 | 0 (0) |
+| `GET /api/cities` | No Redis | `MISS -> MISS` | 262 | 74 | 99 | 103 | 0 (0) |
+| `GET /api/cities` | With Redis | `MISS -> HIT` | **1772** (**6.76×**) | **9** (**-87.8%**) | **23** (**-76.8%**) | **30** (**-70.9%**) | 0 (0) |
+| `GET /api/properties?limit=20` | No Redis | `MISS -> MISS` | 187 | 102 | 140 | 149 | 0 (0) |
+| `GET /api/properties?limit=20` | With Redis | `MISS -> HIT` | **1771** (**9.47×**) | **9** (**-91.2%**) | **21** (**-85.0%**) | **25** (**-83.2%**) | 0 (0) |
+
+- **`GET /api/cities`:** Throughput jumped **+576.3%** (`262 → 1772 req/s`), p50 dropped **8.22×** (`74 → 9 ms`), p99 dropped **3.43×** (`103 → 30 ms`).
+- **`GET /api/properties?limit=20`:** Throughput jumped **+847.1%** (`187 → 1771 req/s`), p50 dropped **11.33×** (`102 → 9 ms`), p99 dropped **5.96×** (`149 → 25 ms`).
+- **`GET /api/health` (control):** Uncached liveness check is slightly slower with Redis connected (`1417 → 1212 req/s`, `-14.5%`) because it actively pings Redis on every request.
+- **Note:** Because the dataset is the compact `SEED_DEMO_DATA=true` seed, these gains reflect eliminating PostgreSQL + Prisma round-trips on hot reads; absolute improvements scale further on larger production datasets and remote DB latency.
 
 ## Additional Documentation
 

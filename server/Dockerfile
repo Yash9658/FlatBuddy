@@ -27,6 +27,8 @@ COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=build /app/node_modules/@prisma/client ./node_modules/@prisma/client
 COPY --from=build /app/server/dist ./server/dist
 COPY --from=build /app/server/prisma ./server/prisma
+COPY --from=build /app/server/src/data ./server/src/data
+COPY --from=build /app/server/src/utils/pair-key.ts ./server/src/utils/pair-key.ts
 COPY package.json ./package.json
 COPY server/package.json ./server/package.json
 RUN mkdir -p /app/server/uploads && chown -R node:node /app
